@@ -20,13 +20,10 @@ package io.meeds.mcp.server.configuration;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
 import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerProperties;
 import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerStreamableHttpProperties;
@@ -36,15 +33,15 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.util.Assert;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerResponse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.meeds.mcp.server.service.McpServerToolService;
+import io.meeds.mcp.server.service.McpToolListingCache;
 
 import io.modelcontextprotocol.json.jackson.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpAsyncServer;
@@ -157,7 +154,7 @@ public class McpServerToolListingHandlerConfiguration {
 
     private Map<String, McpNotificationHandler>           notificationHandlers;
 
-    private Map<Integer, Mono<McpSchema.ListToolsResult>> toolsCache;
+    private McpToolListingCache                           listingCache;
 
     private Duration                                      requestTimeout;
 
@@ -168,7 +165,6 @@ public class McpServerToolListingHandlerConfiguration {
       this.requestHandlers = retrieveRequestHandlers(sessionFactory);
       this.notificationHandlers = notificationHandlers(sessionFactory);
       this.applicationContext = appContext;
-      this.toolsCache = new ConcurrentHashMap<>();
     }
 
     @Override
@@ -182,6 +178,20 @@ public class McpServerToolListingHandlerConfiguration {
                                                                                                           requestHandlers,
                                                                                                           notificationHandlers),
                                                                            this.initRequestHandler.handle(initializeRequest));
+    }
+
+    /**
+     * Drops every cached {@code tools/list} answer. Called through the tool
+     * update listener registered in {@link #getMcpServerToolService()}, so a
+     * tool definition change that affects the scope check — its approval
+     * requirement flipped — is visible on the very next listing rather than at
+     * restart; a switched-off tool is filtered at read time whatever the cache
+     * holds.
+     */
+    public void clearToolsCache() {
+      if (listingCache != null) {
+        listingCache.clear();
+      }
     }
 
     private Map<String, McpNotificationHandler> notificationHandlers(DefaultMcpStreamableServerSessionFactory sessionFactory) {
@@ -213,28 +223,9 @@ public class McpServerToolListingHandlerConfiguration {
 
     private McpRequestHandler<McpSchema.ListToolsResult> toolsListRequestHandler() {
       return (exchange, params) -> {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        int key = authentication.getAuthorities()
-                                .stream()
-                                .map(GrantedAuthority::getAuthority)
-                                .filter(a -> a.startsWith("SCOPE_"))
-                                .distinct()
-                                .sorted()
-                                .collect(Collectors.toCollection(ArrayList::new))
-                                .hashCode();
-        return toolsCache.computeIfAbsent(key, k -> {
-          List<Tool> listTools = listTools();
-          List<Tool> tools = listTools
-                                      .stream()
-                                      .filter(t -> isToolEligible(t.name(), authentication))
-                                      .toList();
-          return Mono.just(new McpSchema.ListToolsResult(tools, null));
-        });
+        Assert.notNull(getMcpServerToolService(), "Mcp Server Tool Service shouldn't be null");
+        return listingCache.list(SecurityContextHolder.getContext().getAuthentication());
       };
-    }
-
-    private boolean isToolEligible(String toolName, Authentication authentication) {
-      return getMcpServerToolService().isAllowedTool(toolName, authentication);
     }
 
     private List<Tool> listTools() {
@@ -267,9 +258,12 @@ public class McpServerToolListingHandlerConfiguration {
       }
     }
 
-    private McpServerToolService getMcpServerToolService() {
+    private synchronized McpServerToolService getMcpServerToolService() {
       if (mcpServerToolService == null) {
-        mcpServerToolService = applicationContext.getBean(McpServerToolService.class);
+        McpServerToolService toolService = applicationContext.getBean(McpServerToolService.class);
+        this.listingCache = new McpToolListingCache(toolService, this::listTools);
+        toolService.addToolUpdateListenerFirst(n -> this.clearToolsCache());
+        this.mcpServerToolService = toolService;
       }
       return mcpServerToolService;
     }
