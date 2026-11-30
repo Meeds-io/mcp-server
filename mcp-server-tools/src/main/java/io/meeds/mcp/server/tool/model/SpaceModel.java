@@ -39,6 +39,9 @@ import lombok.NoArgsConstructor;
 @JsonInclude(value = Include.NON_EMPTY)
 public class SpaceModel {
 
+  /** The joined date of a member whose join date the platform did not keep. */
+  public static final String JOINED_DATE_UNKNOWN = "unknown";
+
   @JsonProperty("space_id")
   private long            spaceId;
 
@@ -82,5 +85,14 @@ public class SpaceModel {
    */
   @JsonProperty("created_date")
   private String          createdDate;
+
+  /**
+   * When the acting user joined the space, ISO-8601 in their time zone, or
+   * {@link #JOINED_DATE_UNKNOWN} when they are a member and the platform kept
+   * no date; absent when they are not a member or the tool does not give it.
+   * Never the creation date (EXO-95697).
+   */
+  @JsonProperty("joined_date")
+  private String          joinedDate;
 
 }
