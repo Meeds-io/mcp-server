@@ -21,6 +21,7 @@ package io.meeds.mcp.server.tool.util;
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -40,6 +41,14 @@ public class NotificationToolUtils {
 
   /** The notification parameter holding the id of the post it is about. */
   static final String           ACTIVITY_ID_PARAMETER   = "activityId";
+
+  /**
+   * The form of a post or comment id, as the activity permanent link takes it:
+   * digits, optionally prefixed with « comment ». Other plugins reuse the
+   * activityId parameter for other values (the task ones put « -user »,
+   * « 175-root » or « project.152 » there), which name no post.
+   */
+  private static final Pattern  ACTIVITY_ID_PATTERN     = Pattern.compile("(comment)?\\d+");
 
   private static final Log      LOG                     = ExoLogger.getLogger(NotificationToolUtils.class);
 
@@ -90,13 +99,14 @@ public class NotificationToolUtils {
    *
    * @param permanentLinkService the platform's permanent links, or null
    * @param notification the notification
-   * @return the link, or null when the notification names no post or the
-   *         link cannot be built
+   * @return the link, or null when the notification names no post (no
+   *         activityId parameter, or one that is not a post or comment id) or
+   *         the link cannot be built
    */
   static String getActivityUrl(PermanentLinkService permanentLinkService, NotificationInfo notification) {
     Map<String, String> ownerParameters = notification.getOwnerParameter();
     String activityId = ownerParameters == null ? null : ownerParameters.get(ACTIVITY_ID_PARAMETER);
-    if (permanentLinkService == null || StringUtils.isBlank(activityId)) {
+    if (permanentLinkService == null || activityId == null || !ACTIVITY_ID_PATTERN.matcher(activityId).matches()) {
       return null;
     }
     try {

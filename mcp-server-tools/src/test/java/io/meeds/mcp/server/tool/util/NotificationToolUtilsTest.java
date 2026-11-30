@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -222,6 +223,43 @@ class NotificationToolUtilsTest {
     assertEquals("9", gone.id());
     assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, null, goneParameter).activityUrl());
     verify(permanentLinkService, times(1)).getLink(any(PermanentLinkObject.class));
+  }
+
+
+  /**
+   * A task notification reuses the activityId parameter for a value that is
+   * no post (« -samueltest », « 175-root », « project.152 » on the test
+   * platform, 30 Nov): it gets no link and the permanent links are not asked;
+   * a comment id still gets its post's link.
+   * Mutants: the id-form guard dropped (junk links come back); the
+   * « comment » prefix refused.
+   */
+  @Test
+  void activityUrlIsAbsentWhenTheActivityIdIsNoPost() throws Exception { // NOSONAR
+    when(webNotificationService.getNotificationMessage(any(), anyBoolean())).thenReturn("message");
+    PermanentLinkService permanentLinkService = mock(PermanentLinkService.class);
+    when(permanentLinkService.getLink(any(PermanentLinkObject.class))).thenAnswer(invocation -> "/portal/intranet/activity?id="
+        + invocation.getArgument(0, PermanentLinkObject.class).getObjectId().replace("comment", ""));
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://example.org");
+      for (String junk : new String[] { "-samueltest", "175-root", "project.152" }) {
+        NotificationInfo task = NotificationInfo.instance()
+                                                .setId("10")
+                                                .key(new PluginKey("TaskAssignPlugin"))
+                                                .setFrom("samueltest")
+                                                .setOwnerParameter(new HashMap<>(Map.of("activityId", junk, "taskId", "22100")));
+        assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, task).activityUrl(), junk);
+      }
+      verify(permanentLinkService, never()).getLink(any(PermanentLinkObject.class));
+
+      NotificationInfo comment = NotificationInfo.instance()
+                                                 .setId("11")
+                                                 .setFrom("samueltest")
+                                                 .setOwnerParameter(new HashMap<>(Map.of("activityId", "comment67")));
+      assertEquals("https://example.org/portal/intranet/activity?id=67",
+                   NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, comment).activityUrl());
+    }
   }
 
 }
