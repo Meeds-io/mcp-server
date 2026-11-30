@@ -72,6 +72,7 @@ import io.meeds.mcp.server.tool.model.ProfileFieldVisibilityModel.ToggleableFiel
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 import lombok.SneakyThrows;
 
@@ -83,7 +84,9 @@ public class UserMcpTool implements McpToolPlugin {
    * register; the phone parameter of update_my_profile writes
    * {@link Profile#DISPLAYED_PHONE}.
    */
-  private static final String     PHONES_SETTING = "phones";
+  private static final String     PHONES_SETTING     = "phones";
+
+  private static final String     USER_ACCESS_DENIED = "User '%s' isn't accessible by the current user.";
 
   private IdentityManager         identityManager;
 
@@ -129,8 +132,34 @@ public class UserMcpTool implements McpToolPlugin {
     return user(username);
   }
 
-  public UserModel getUserByUsername(String username) {
-    return user(username);
+  /**
+   * Returns the profile of a user the caller may open, as the profile page
+   * decides it: a guest caller, by the membership test of
+   * {@link UserAclPlugin#isGuest}, gets only a user that social's user ACL
+   * plugin grants with VIEW, checked on the username of the identity found,
+   * never on the requested value alone; any other caller gets every user. A
+   * guest gets the same answer for a user that does not exist, is disabled or
+   * is refused, so that the answer does not tell whether an account exists.
+   *
+   * @return the user, or null when no enabled user has this username and the
+   *         caller is not a guest
+   * @throws IllegalAccessException when the caller is a guest and no enabled
+   *           user they may view has this username
+   */
+  public UserModel getUserByUsername(String username) throws IllegalAccessException {
+    if (StringUtils.isBlank(username)) {
+      throw new IllegalArgumentException("Parameter 'username' is mandatory");
+    }
+    Identity identity = identityManager.getOrCreateUserIdentity(username);
+    boolean found = identity != null && identity.isEnable();
+    org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
+    if (UserAclPlugin.isGuest(viewer)
+        && (!found || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer))) {
+      throw new IllegalAccessException(USER_ACCESS_DENIED.formatted(username));
+    } else if (!found) {
+      return null;
+    }
+    return user(identity.getRemoteId());
   }
 
   @SneakyThrows
