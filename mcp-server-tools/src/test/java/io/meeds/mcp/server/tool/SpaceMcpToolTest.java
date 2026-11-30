@@ -146,10 +146,11 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   }
 
   /**
-   * A space the user belongs to, listed by get_my_spaces and read by
-   * get_space_by_id, carries the date social keeps for the membership, the
-   * date the user joined, apart from its creation date (EXO-95697).
-   * Mutant: withJoinedDate dropped from either tool.
+   * A space the user belongs to, listed by get_my_spaces and
+   * get_managed_spaces and read by get_space_by_id, carries the date social
+   * keeps for the membership, the date the user joined, apart from its
+   * creation date (EXO-95697).
+   * Mutant: withJoinedDate dropped from any of the three tools.
    */
   @Test
   void mySpacesGiveTheDateTheUserJoined() throws Exception {// NOSONAR
@@ -163,9 +164,15 @@ class SpaceMcpToolTest extends IntegrationTestBase {
                                   .findFirst()
                                   .orElseThrow();
     SpaceModel read = spaceMcpTool.getSpaceById(created.getSpaceId());
+    SpaceModel managed = spaceMcpTool.getManagedSpaces(created.getName(), 0, 10)
+                                     .stream()
+                                     .filter(space -> space.getSpaceId() == created.getSpaceId())
+                                     .findFirst()
+                                     .orElseThrow();
 
     assertEquals(stored.getEpochSecond(), ISO8601.parse(mine.getJoinedDate()).getTimeInMillis() / 1000);
     assertEquals(mine.getJoinedDate(), read.getJoinedDate());
+    assertEquals(mine.getJoinedDate(), managed.getJoinedDate());
   }
 
   /**
