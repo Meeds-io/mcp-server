@@ -64,7 +64,12 @@ public class CategoryMcpTool implements McpToolPlugin {
    * plugins. Note: "email" content is categorized through its own dedicated
    * list_email_categories / add_email_category / remove_email_category tools (the
    * agent works with the IMAP mail id, not the internal id these generic tools
-   * expect), so prefer those for email.
+   * expect), so prefer those for email. Not the content types
+   * get_content_by_type_and_id reads: the ai add-on's
+   * get_readable_content_types lists those.
+   *
+   * @return the content types of the registered category plugins, sorted,
+   *         empty when none is registered
    */
   public List<String> getContentTypes() {
     return categoryPlugins == null ? List.of()
