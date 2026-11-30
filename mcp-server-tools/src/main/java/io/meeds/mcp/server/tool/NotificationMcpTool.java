@@ -47,6 +47,7 @@ import io.meeds.mcp.server.tool.model.NotificationSettingsModel;
 import io.meeds.mcp.server.tool.model.NotificationSettingsModel.NotificationChannelModel;
 import io.meeds.mcp.server.tool.model.NotificationSettingsModel.NotificationPluginModel;
 import io.meeds.mcp.server.tool.util.NotificationToolUtils;
+import io.meeds.portal.permlink.service.PermanentLinkService;
 
 @Service
 public class NotificationMcpTool implements McpToolPlugin {
@@ -69,6 +70,9 @@ public class NotificationMcpTool implements McpToolPlugin {
   @Autowired
   private ChannelManager         channelManager;
 
+  @Autowired
+  private PermanentLinkService   permanentLinkService;
+
   public List<NotificationModel> listNotifications(Boolean onlyUnread,
                                                    String plugin,
                                                    Integer offset,
@@ -84,7 +88,9 @@ public class NotificationMcpTool implements McpToolPlugin {
                                                                                            getInteger(offset, DEFAULT_OFFSET),
                                                                                            clampLimit(limit, DEFAULT_LIMIT));
     return notificationInfos.stream()
-                            .map(notification -> NotificationToolUtils.toNotificationModel(webNotificationService, notification))
+                            .map(notification -> NotificationToolUtils.toNotificationModel(webNotificationService,
+                                                                                                permanentLinkService,
+                                                                                                notification))
                             .toList();
   }
 
