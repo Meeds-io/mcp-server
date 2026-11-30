@@ -87,4 +87,28 @@ class ToolDefinitionUpgradesTest {
     }
   }
 
+  /**
+   * The categories tool's description that points to the readable content
+   * types reaches every booted instance: the text it shipped before is listed
+   * as replaced (EXO-95724). The ai add-on lists its own former text under the
+   * same name in its own file, which the server merges with this one, so the
+   * test checks only that this module's digest is there.
+   */
+  @Test
+  void categoriesContentTypesReplacesTheTextShippedBeforeTheReadableTypesPointer() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "get_content_types".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "List the content types that can be categorized - the values to pass as content_type to "
+        + "get_categories_of_content, add_content_to_category and remove_content_from_category (e.g. document, space, "
+        + "activity). Note: email content is categorized through its own dedicated list_email_categories / "
+        + "add_email_category / remove_email_category tools, so use those for email.";
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, "{\"type\":\"object\",\"properties\":{}}")),
+               "the categories text shipped before EXO-95724 is not replaced");
+  }
+
 }
