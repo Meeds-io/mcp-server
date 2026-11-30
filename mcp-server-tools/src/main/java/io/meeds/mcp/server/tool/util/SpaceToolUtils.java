@@ -20,6 +20,7 @@ package io.meeds.mcp.server.tool.util;
 
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
@@ -86,7 +87,32 @@ public class SpaceToolUtils {
                           space.getCategoryIds(),
                           getUserRoles(spaceService, space, username),
                           space.getParentSpaceId() != null && space.getParentSpaceId() > 0 ? space.getParentSpaceId() : null,
-                          formatDate(space.getCreatedTime()));
+                          formatDate(space.getCreatedTime()),
+                          null);
+  }
+
+  /**
+   * Sets on a space model the date the user joined the space, when its roles
+   * say the user is a member: the date social keeps for the membership, or
+   * {@link SpaceModel#JOINED_DATE_UNKNOWN} when it keeps none. A non-member's
+   * model is left without one. One read per member space, so only the tools
+   * that list the user's own spaces or read one space call it (EXO-95697).
+   *
+   * @param spaceService the space service
+   * @param spaceModel the model built by
+   *          {@link #toSpaceModel(SpaceService, Space, String)}, or null
+   * @param username the acting user
+   * @return the same model
+   */
+  public static SpaceModel withJoinedDate(SpaceService spaceService, SpaceModel spaceModel, String username) {
+    if (spaceModel != null
+        && spaceModel.getMyRoles() != null
+        && spaceModel.getMyRoles().contains(SpaceRole.MEMBER)) {
+      Instant joined = spaceService.getSpaceMembershipDate(spaceModel.getSpaceId(), username);
+      String joinedDate = joined == null ? null : formatDate(joined.toEpochMilli());
+      spaceModel.setJoinedDate(joinedDate == null ? SpaceModel.JOINED_DATE_UNKNOWN : joinedDate);
+    }
+    return spaceModel;
   }
 
   public static Visibility toVisibility(SpaceVisibility v) {
