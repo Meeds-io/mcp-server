@@ -35,6 +35,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -86,7 +87,10 @@ public class UserMcpTool implements McpToolPlugin {
    */
   private static final String     PHONES_SETTING     = "phones";
 
-  private static final String     USER_ACCESS_DENIED = "User '%s' isn't accessible by the current user.";
+  private static final String     USER_NOT_FOUND     = "User '%s' doesn't exist. Use search_users to find a valid username.";
+
+  private static final String     USER_ACCESS_DENIED =
+                                                     "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
 
   private IdentityManager         identityManager;
 
@@ -151,17 +155,19 @@ public class UserMcpTool implements McpToolPlugin {
       throw new IllegalArgumentException("Parameter 'username' is mandatory");
     }
     Identity identity = identityManager.getOrCreateUserIdentity(username);
-    boolean found = identity != null && identity.isEnable();
-    org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
-    if (UserAclPlugin.isGuest(viewer)
-        && (!found || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer))) {
-      throw new IllegalAccessException(USER_ACCESS_DENIED.formatted(username));
-    } else if (!found) {
+    checkGuestMayView(username, identity);
+    if (identity == null || !identity.isEnable()) {
       return null;
     }
     return user(identity.getRemoteId());
   }
 
+  /**
+   * Searches users. For a guest caller ({@link UserAclPlugin#isGuest}), a
+   * result they may not view with social's user ACL plugin keeps its basic
+   * information but not its profile page URL, which the profile page would
+   * refuse them.
+   */
   @SneakyThrows
   public List<UserModel> searchUsers(String query,
                                      Integer offset,
@@ -179,7 +185,15 @@ public class UserMcpTool implements McpToolPlugin {
                                                                                            true);
     Identity[] identities = identityListAccess.load(getInteger(offset, DEFAULT_OFFSET),
                                                     clampLimit(limit, DEFAULT_LIMIT));
-    return toUserModels(identities);
+    List<UserModel> users = toUserModels(identities);
+    org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
+    if (UserAclPlugin.isGuest(viewer)) {
+      users.stream()
+           .filter(Objects::nonNull)
+           .filter(user -> !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, user.getUsername(), viewer))
+           .forEach(user -> user.setProfilePageUrl(null));
+    }
+    return users;
   }
 
   @SuppressWarnings("deprecation")
@@ -654,9 +668,21 @@ public class UserMcpTool implements McpToolPlugin {
   // Online presence
   // ---------------------------------------------------------------------------
 
+  /**
+   * Returns the presence of a user. A guest caller gets it only for a user they
+   * may view, with the same answer as {@link #getUserByUsername} for a user
+   * that does not exist, is disabled or is refused.
+   *
+   * @throws IllegalAccessException when the caller is a guest and no enabled
+   *           user they may view has this username
+   */
   @SuppressWarnings("deprecation") // UserStateModel.getLastActivity has no non-deprecated replacement yet
-  public OnlineStatusModel getUserOnlineStatus(String username) {
-    Identity identity = requireIdentity(username);
+  public OnlineStatusModel getUserOnlineStatus(String username) throws IllegalAccessException {
+    Identity identity = findIdentity(username);
+    checkGuestMayView(username, identity);
+    if (identity == null) {
+      throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
+    }
     String remoteId = identity.getRemoteId();
     boolean online = userStateService.isOnline(remoteId);
     UserStateModel state = userStateService.getUserState(remoteId);
@@ -695,15 +721,35 @@ public class UserMcpTool implements McpToolPlugin {
   }
 
   private Identity requireIdentity(String username) {
+    Identity identity = findIdentity(username);
+    if (identity == null) {
+      throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
+    }
+    return identity;
+  }
+
+  private Identity findIdentity(String username) {
     if (StringUtils.isBlank(username)) {
       throw new IllegalArgumentException("'username' is mandatory");
     }
     String remoteId = username.startsWith("@") ? username.substring(1) : username;
-    Identity identity = identityManager.getOrCreateUserIdentity(remoteId);
-    if (identity == null) {
-      throw new IllegalArgumentException("User '%s' doesn't exist. Use search_users to find a valid username.".formatted(username));
+    return identityManager.getOrCreateUserIdentity(remoteId);
+  }
+
+  /**
+   * Refuses a guest caller ({@link UserAclPlugin#isGuest}) a user that does not
+   * exist, is disabled, or that social's user ACL plugin does not grant them
+   * with VIEW, checked on the username of the identity found, with one answer
+   * for the three so that it does not tell whether an account exists. Any other
+   * caller passes.
+   */
+  private void checkGuestMayView(String username, Identity identity) throws IllegalAccessException {
+    org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
+    if (UserAclPlugin.isGuest(viewer)
+        && (identity == null || !identity.isEnable()
+            || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer))) {
+      throw new IllegalAccessException(USER_ACCESS_DENIED.formatted(username));
     }
-    return identity;
   }
 
   private UserModel user(String username) {
