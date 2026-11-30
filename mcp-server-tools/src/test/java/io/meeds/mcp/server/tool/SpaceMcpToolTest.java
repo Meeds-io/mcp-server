@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -142,6 +143,36 @@ class SpaceMcpToolTest extends IntegrationTestBase {
     long stored = spaceService.getSpaceById(created.getSpaceId()).getCreatedTime();
     assertTrue(stored > 0);
     assertEquals(stored / 1000, ISO8601.parse(managed.getCreatedDate()).getTimeInMillis() / 1000);
+  }
+
+  /**
+   * A space the user belongs to, listed by get_my_spaces and
+   * get_managed_spaces and read by get_space_by_id, carries the date social
+   * keeps for the membership, the date the user joined, apart from its
+   * creation date (EXO-95697).
+   * Mutant: withJoinedDate dropped from any of the three tools.
+   */
+  @Test
+  void mySpacesGiveTheDateTheUserJoined() throws Exception {// NOSONAR
+    SpaceModel created = createTestSpace();
+    Instant stored = spaceService.getSpaceMembershipDate(created.getSpaceId(), USERNAME);
+    assertNotNull(stored);
+
+    SpaceModel mine = spaceMcpTool.getMySpaces(created.getName(), 0, 10)
+                                  .stream()
+                                  .filter(space -> space.getSpaceId() == created.getSpaceId())
+                                  .findFirst()
+                                  .orElseThrow();
+    SpaceModel read = spaceMcpTool.getSpaceById(created.getSpaceId());
+    SpaceModel managed = spaceMcpTool.getManagedSpaces(created.getName(), 0, 10)
+                                     .stream()
+                                     .filter(space -> space.getSpaceId() == created.getSpaceId())
+                                     .findFirst()
+                                     .orElseThrow();
+
+    assertEquals(stored.getEpochSecond(), ISO8601.parse(mine.getJoinedDate()).getTimeInMillis() / 1000);
+    assertEquals(mine.getJoinedDate(), read.getJoinedDate());
+    assertEquals(mine.getJoinedDate(), managed.getJoinedDate());
   }
 
   /**

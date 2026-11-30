@@ -22,6 +22,7 @@ import static io.meeds.mcp.server.tool.util.SpaceToolUtils.getUserRoles;
 import static io.meeds.mcp.server.tool.util.SpaceToolUtils.toSpaceModel;
 import static io.meeds.mcp.server.tool.util.SpaceToolUtils.toSpaceRegistration;
 import static io.meeds.mcp.server.tool.util.SpaceToolUtils.toSpaceVisibility;
+import static io.meeds.mcp.server.tool.util.SpaceToolUtils.withJoinedDate;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.getUserIdentities;
@@ -218,7 +219,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     Space[] spaces = spacesListAccess.load(getInteger(offset, DEFAULT_OFFSET), clampLimit(limit, DEFAULT_LIMIT));
     return spaces == null ? Collections.emptyList() :
                           Stream.of(spaces)
-                                .map(s -> toSpaceModel(spaceService, s, currentUsername))
+                                .map(s -> withJoinedDate(spaceService, toSpaceModel(spaceService, s, currentUsername), currentUsername))
                                 .toList();
   }
 
@@ -238,7 +239,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     Space[] spaces = spacesListAccess.load(getInteger(offset, DEFAULT_OFFSET), clampLimit(limit, DEFAULT_LIMIT));
     return spaces == null ? Collections.emptyList() :
                           Stream.of(spaces)
-                                .map(s -> toSpaceModel(spaceService, s, currentUsername))
+                                .map(s -> withJoinedDate(spaceService, toSpaceModel(spaceService, s, currentUsername), currentUsername))
                                 .toList();
   }
 
@@ -251,7 +252,7 @@ public class SpaceMcpTool implements McpToolPlugin {
             && !spaceService.canViewSpace(space, currentUsername))) {
       return null;
     } else {
-      return toSpaceModel(spaceService, space, currentUsername);
+      return withJoinedDate(spaceService, toSpaceModel(spaceService, space, currentUsername), currentUsername);
     }
   }
 
