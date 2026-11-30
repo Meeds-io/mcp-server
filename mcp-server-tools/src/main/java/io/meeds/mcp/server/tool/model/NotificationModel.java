@@ -35,5 +35,10 @@ public record NotificationModel(
                                boolean read,
                                @JsonProperty("created_date")
                                String createdDate,
-                               Map<String, String> parameters) {
+                               Map<String, String> parameters,
+                               // The permanent link of the post the notification is about
+                               // (its activityId parameter), on the platform's own site;
+                               // null when it names no post (EXO-95711)
+                               @JsonProperty("activity_url")
+                               String activityUrl) {
 }
