@@ -554,7 +554,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   // --- online status -------------------------------------------------------
 
   @Test
-  void getUserOnlineStatusReflectsService() {
+  void getUserOnlineStatusReflectsService() throws IllegalAccessException {
     when(userStateService.isOnline(USERNAME)).thenReturn(true);
     when(userStateService.getUserState(USERNAME)).thenReturn(new UserStateModel(USERNAME, 1000000000000L, "available"));
 
