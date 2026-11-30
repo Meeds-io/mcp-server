@@ -57,20 +57,6 @@ public class NotificationToolUtils {
   }
 
   /**
-   * Maps a web notification to the model returned to the agent, with no link
-   * to the post it names.
-   *
-   * @param webNotificationService the service rendering the notification's
-   *          message
-   * @param notification the notification
-   * @return the notification model
-   */
-  public static NotificationModel toNotificationModel(WebNotificationService webNotificationService,
-                                                      NotificationInfo notification) {
-    return toNotificationModel(webNotificationService, null, notification);
-  }
-
-  /**
    * Maps a web notification to the model returned to the agent, with the
    * permanent link of the post its {@code activityId} parameter names.
    *

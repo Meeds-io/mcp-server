@@ -66,7 +66,7 @@ class NotificationToolUtilsTest {
                                                     .setRead(true)
                                                     .setLastModifiedDate(1_700_000_000_000L);
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertNotNull(model);
     assertEquals("42", model.id());
@@ -87,7 +87,7 @@ class NotificationToolUtilsTest {
                                                     .setFrom("john")
                                                     .setRead(false);
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertNull(model.plugin());
     assertFalse(model.read());
@@ -106,7 +106,7 @@ class NotificationToolUtilsTest {
                                                     .setFrom("")
                                                     .setOwnerParameter(ownerParameters);
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertEquals("alice", model.from());
   }
@@ -124,7 +124,7 @@ class NotificationToolUtilsTest {
                                                     .setFrom(null)
                                                     .setOwnerParameter(ownerParameters);
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertEquals("bob", model.from());
   }
@@ -141,7 +141,7 @@ class NotificationToolUtilsTest {
                                                     .setFrom(" ")
                                                     .setOwnerParameter(ownerParameters);
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertNull(model.from());
   }
@@ -154,7 +154,7 @@ class NotificationToolUtilsTest {
                                                     .setId("5")
                                                     .setFrom("");
 
-    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
+    NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, null, notification);
 
     assertNull(model.from());
   }
@@ -220,7 +220,7 @@ class NotificationToolUtilsTest {
     NotificationModel gone = NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, goneParameter);
     assertNull(gone.activityUrl());
     assertEquals("9", gone.id());
-    assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, goneParameter).activityUrl());
+    assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, null, goneParameter).activityUrl());
     verify(permanentLinkService, times(1)).getLink(any(PermanentLinkObject.class));
   }
 
