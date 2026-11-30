@@ -24,14 +24,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.TimeZone;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.utils.ISO8601;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -40,6 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.util.McpToolUtils;
 
 /**
  * The date a user joined a space, never its creation date (EXO-95697).
@@ -64,7 +70,11 @@ class SpaceToolUtilsJoinedDateTest {
     SpaceModel model = space(List.of(SpaceRole.MEMBER));
     model.setCreatedDate("2020-01-01T00:00:00.000Z");
 
-    SpaceToolUtils.withJoinedDate(spaceService, model, USER);
+    try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class,
+                                                              withSettings().defaultAnswer(Answers.CALLS_REAL_METHODS))) {
+      mcpToolUtils.when(McpToolUtils::getUserTimeZone).thenReturn(TimeZone.getTimeZone("UTC"));
+      SpaceToolUtils.withJoinedDate(spaceService, model, USER);
+    }
 
     assertEquals(joined.getEpochSecond(), ISO8601.parse(model.getJoinedDate()).getTimeInMillis() / 1000);
     assertEquals("2020-01-01T00:00:00.000Z", model.getCreatedDate());
