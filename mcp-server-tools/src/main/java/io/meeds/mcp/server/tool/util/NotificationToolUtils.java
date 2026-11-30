@@ -21,15 +21,36 @@ package io.meeds.mcp.server.tool.util;
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.api.notification.model.NotificationInfo;
 import org.exoplatform.commons.api.notification.service.WebNotificationService;
+import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
 
 import io.meeds.mcp.server.tool.model.NotificationModel;
+import io.meeds.portal.permlink.model.PermanentLinkObject;
+import io.meeds.portal.permlink.service.PermanentLinkService;
+import io.meeds.social.activity.plugin.ActivityPermanentLinkPlugin;
 
 public class NotificationToolUtils {
+
+  /** The notification parameter holding the id of the post it is about. */
+  static final String           ACTIVITY_ID_PARAMETER   = "activityId";
+
+  /**
+   * The form of a post or comment id, as the activity permanent link takes it:
+   * digits, optionally prefixed with « comment ». Other plugins reuse the
+   * activityId parameter for other values (the task ones put « -user »,
+   * « 175-root » or « project.152 » there), which name no post.
+   */
+  private static final Pattern  ACTIVITY_ID_PATTERN     = Pattern.compile("(comment)?\\d+");
+
+  private static final Log      LOG                     = ExoLogger.getLogger(NotificationToolUtils.class);
 
   /**
    * Owner parameter keys used, in order, to resolve the sender username of a
@@ -44,8 +65,20 @@ public class NotificationToolUtils {
     // Utils class
   }
 
+  /**
+   * Maps a web notification to the model returned to the agent, with the
+   * permanent link of the post its {@code activityId} parameter names.
+   *
+   * @param webNotificationService the service rendering the notification's
+   *          message
+   * @param permanentLinkService the platform's permanent links, or null to
+   *          give no link
+   * @param notification the notification
+   * @return the notification model
+   */
   @SuppressWarnings("removal") // getNotificationMessage is the only message-rendering API; still used by social's own REST layer
   public static NotificationModel toNotificationModel(WebNotificationService webNotificationService,
+                                                      PermanentLinkService permanentLinkService,
                                                       NotificationInfo notification) {
     return new NotificationModel(notification.getId(),
                                  notification.getTitle(),
@@ -54,7 +87,35 @@ public class NotificationToolUtils {
                                  getSender(notification),
                                  notification.isRead(),
                                  formatDate(notification.getLastModifiedDate()),
-                                 notification.getOwnerParameter());
+                                 notification.getOwnerParameter(),
+                                 getActivityUrl(permanentLinkService, notification));
+  }
+
+  /**
+   * Builds the absolute permanent link of the post a notification names, as
+   * the activity tools do: the platform's own link for the activity, so it
+   * opens on whatever site the platform uses, never a fixed site path
+   * (EXO-95711).
+   *
+   * @param permanentLinkService the platform's permanent links, or null
+   * @param notification the notification
+   * @return the link, or null when the notification names no post (no
+   *         activityId parameter, or one that is not a post or comment id) or
+   *         the link cannot be built
+   */
+  static String getActivityUrl(PermanentLinkService permanentLinkService, NotificationInfo notification) {
+    Map<String, String> ownerParameters = notification.getOwnerParameter();
+    String activityId = ownerParameters == null ? null : ownerParameters.get(ACTIVITY_ID_PARAMETER);
+    if (permanentLinkService == null || activityId == null || !ACTIVITY_ID_PATTERN.matcher(activityId).matches()) {
+      return null;
+    }
+    try {
+      String link = permanentLinkService.getLink(new PermanentLinkObject(ActivityPermanentLinkPlugin.OBJECT_TYPE, activityId));
+      return StringUtils.isBlank(link) ? null : CommonsUtils.getCurrentDomain() + link;
+    } catch (ObjectNotFoundException e) {
+      LOG.debug("No permanent link for activity {} of notification {}", activityId, notification.getId(), e);
+      return null;
+    }
   }
 
   private static String getSender(NotificationInfo notification) {
