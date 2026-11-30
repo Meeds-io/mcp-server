@@ -22,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import org.exoplatform.commons.utils.ListAccess;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.portal.config.model.PortalConfig;
@@ -50,9 +53,11 @@ import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.manager.RelationshipManager;
+import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.space.SpaceUtils;
 
+import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
@@ -68,11 +73,16 @@ class UserMcpToolAclTest {
 
   private static final String                         VIEWER                 = "guest";
 
+  private static final String                         DENIED                 =
+                                                             "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
+
   private final IdentityManager                       identityManager        = mock(IdentityManager.class);
 
   private final UserACL                               userAcl                = mock(UserACL.class);
 
   private final UserPortalConfigService               portalConfigService    = mock(UserPortalConfigService.class);
+
+  private final UserStateService                      userStateService       = mock(UserStateService.class);
 
   private final org.exoplatform.services.security.Identity viewerAclIdentity =
                                                                              new org.exoplatform.services.security.Identity(VIEWER,
@@ -86,7 +96,7 @@ class UserMcpToolAclTest {
                                                                                   mock(TranslationService.class),
                                                                                   portalConfigService,
                                                                                   mock(RelationshipManager.class),
-                                                                                  mock(UserStateService.class));
+                                                                                  userStateService);
 
   @BeforeEach
   void setUp() {
@@ -113,7 +123,7 @@ class UserMcpToolAclTest {
     IllegalAccessException exception = assertThrows(IllegalAccessException.class,
                                                     () -> userMcpTool.getUserByUsername("zoe"));
 
-    assertEquals("User 'zoe' isn't accessible by the current user.", exception.getMessage());
+    assertEquals("User 'zoe' isn't accessible by the current user: neither their details nor their profile page can be viewed.", exception.getMessage());
     verify(zoe, never()).getProfile();
   }
 
@@ -163,7 +173,7 @@ class UserMcpToolAclTest {
     IllegalAccessException exception = assertThrows(IllegalAccessException.class,
                                                     () -> userMcpTool.getUserByUsername("nobody"));
 
-    assertEquals("User 'nobody' isn't accessible by the current user.", exception.getMessage());
+    assertEquals("User 'nobody' isn't accessible by the current user: neither their details nor their profile page can be viewed.", exception.getMessage());
     verifyNoInteractions(userAcl);
   }
 
@@ -176,7 +186,7 @@ class UserMcpToolAclTest {
     IllegalAccessException exception = assertThrows(IllegalAccessException.class,
                                                     () -> userMcpTool.getUserByUsername("disabled"));
 
-    assertEquals("User 'disabled' isn't accessible by the current user.", exception.getMessage());
+    assertEquals("User 'disabled' isn't accessible by the current user: neither their details nor their profile page can be viewed.", exception.getMessage());
     verifyNoInteractions(userAcl);
   }
 
@@ -206,6 +216,96 @@ class UserMcpToolAclTest {
     assertThrows(IllegalArgumentException.class, () -> userMcpTool.getUserByUsername(" "));
 
     verifyNoInteractions(userAcl);
+  }
+
+  @Test
+  void getUserOnlineStatusRefusedWhenTheViewerMayNotViewTheUser() {
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", viewerAclIdentity)).thenReturn(false);
+
+    IllegalAccessException exception = assertThrows(IllegalAccessException.class,
+                                                    () -> userMcpTool.getUserOnlineStatus("zoe"));
+
+    assertEquals(DENIED.formatted("zoe"), exception.getMessage());
+    verifyNoInteractions(userStateService);
+  }
+
+  @Test
+  void getUserOnlineStatusReturnsThePresenceOfAUserTheViewerMayView() throws Exception {
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userIdentity("userb"));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    when(userStateService.isOnline("userb")).thenReturn(true);
+
+    OnlineStatusModel status = userMcpTool.getUserOnlineStatus("@userb");
+
+    assertTrue(status.online());
+  }
+
+  @Test
+  void getUserOnlineStatusAnswersAGuestAboutAnUnknownOrDisabledUserAsAboutARefusedOne() {
+    Identity disabled = userIdentity("disabled");
+    disabled.setEnable(false);
+    when(identityManager.getOrCreateUserIdentity("disabled")).thenReturn(disabled);
+
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.getUserOnlineStatus("nobody")).getMessage());
+    assertEquals(DENIED.formatted("disabled"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.getUserOnlineStatus("disabled")).getMessage());
+    verifyNoInteractions(userAcl, userStateService);
+  }
+
+  @Test
+  void getUserOnlineStatusGivesAnInternalViewerAnyUserAndNamesAnUnknownOne() throws Exception {
+    org.exoplatform.services.security.Identity internalViewer = internalViewer();
+    ConversationState.setCurrent(new ConversationState(internalViewer));
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+
+    assertNotNull(userMcpTool.getUserOnlineStatus("zoe"));
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                                                      () -> userMcpTool.getUserOnlineStatus("nobody"));
+    assertEquals("User 'nobody' doesn't exist. Use search_users to find a valid username.", exception.getMessage());
+    verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
+  }
+
+  @Test
+  void searchUsersDropsForAGuestTheProfileLinkOfAUserTheyMayNotView() {
+    mockSearchResults(userIdentity("zoe"), userIdentity("userb"));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", viewerAclIdentity)).thenReturn(false);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+
+    List<UserModel> users = userMcpTool.searchUsers("u", 0, 10);
+
+    assertEquals(2, users.size());
+    assertEquals("zoe", users.get(0).getUsername());
+    assertNull(users.get(0).getProfilePageUrl());
+    assertEquals("userb", users.get(1).getUsername());
+    assertTrue(users.get(1).getProfilePageUrl().endsWith("/profile/userb"));
+  }
+
+  @Test
+  void searchUsersKeepsEveryProfileLinkForAnInternalViewer() {
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    mockSearchResults(userIdentity("zoe"));
+
+    List<UserModel> users = userMcpTool.searchUsers("u", 0, 10);
+
+    assertTrue(users.get(0).getProfilePageUrl().endsWith("/profile/zoe"));
+    verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
+  }
+
+  @SuppressWarnings("unchecked")
+  private void mockSearchResults(Identity... identities) {
+    ListAccess<Identity> listAccess = mock(ListAccess.class);
+    try {
+      when(listAccess.load(0, 10)).thenReturn(identities);
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+    when(identityManager.getIdentitiesByProfileFilter(eq(OrganizationIdentityProvider.NAME), any(ProfileFilter.class), anyBoolean()))
+                                                                                                                               .thenReturn(listAccess);
+    for (Identity identity : identities) {
+      when(identityManager.getOrCreateUserIdentity(identity.getRemoteId())).thenReturn(identity);
+    }
   }
 
   private org.exoplatform.services.security.Identity internalViewer() {
