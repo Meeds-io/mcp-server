@@ -26,18 +26,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.commons.api.notification.model.NotificationInfo;
 import org.exoplatform.commons.api.notification.model.PluginKey;
 import org.exoplatform.commons.api.notification.service.WebNotificationService;
+import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.portal.config.UserPortalConfigService;
 
 import io.meeds.mcp.server.tool.model.NotificationModel;
+import io.meeds.portal.permlink.model.PermanentLinkObject;
+import io.meeds.portal.permlink.service.PermanentLinkService;
+import io.meeds.social.activity.plugin.ActivityPermanentLinkPlugin;
 
 class NotificationToolUtilsTest {
 
@@ -146,6 +157,71 @@ class NotificationToolUtilsTest {
     NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService, notification);
 
     assertNull(model.from());
+  }
+
+  /**
+   * On a platform whose main site is not the default one, the post a like,
+   * comment or mention notification names is linked on that site, through
+   * the platform's own activity permanent link, never a fixed « dw » path
+   * (EXO-95711).
+   * Mutants: a fixed site path; the link left out; the current domain
+   * dropped.
+   */
+  @Test
+  void activityUrlFollowsThePlatformsOwnSite() throws Exception { // NOSONAR
+    when(webNotificationService.getNotificationMessage(any(), anyBoolean())).thenReturn("message");
+    UserPortalConfigService portalConfigService = mock(UserPortalConfigService.class);
+    when(portalConfigService.getMetaPortal()).thenReturn("intranet");
+    ActivityPermanentLinkPlugin plugin = new ActivityPermanentLinkPlugin();
+    ReflectionTestUtils.setField(plugin, "portalConfigService", portalConfigService);
+    PermanentLinkService permanentLinkService = mock(PermanentLinkService.class);
+    when(permanentLinkService.getLink(any(PermanentLinkObject.class))).thenAnswer(invocation -> plugin.getDirectAccessUrl(invocation.getArgument(0)));
+
+    Map<String, String> ownerParameters = new HashMap<>();
+    ownerParameters.put("activityId", "345");
+    ownerParameters.put("likersId", "alice");
+    NotificationInfo notification = NotificationInfo.instance()
+                                                    .setId("6")
+                                                    .setFrom("alice")
+                                                    .setOwnerParameter(ownerParameters);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://example.org");
+      NotificationModel model = NotificationToolUtils.toNotificationModel(webNotificationService,
+                                                                          permanentLinkService,
+                                                                          notification);
+
+      assertEquals("https://example.org/portal/intranet/activity?id=345", model.activityUrl());
+      assertFalse(model.activityUrl().contains("/dw/"), model.activityUrl());
+    }
+  }
+
+  /**
+   * A notification that names no post, or whose post has no permanent link,
+   * gets no link, and the notification is still returned; without the
+   * permanent links service there is no link either.
+   * Mutants: the blank-id guard dropped; the not-found case thrown to the
+   * agent.
+   */
+  @Test
+  void activityUrlIsAbsentWhenNoPostIsNamed() throws Exception { // NOSONAR
+    when(webNotificationService.getNotificationMessage(any(), anyBoolean())).thenReturn("message");
+    PermanentLinkService permanentLinkService = mock(PermanentLinkService.class);
+    when(permanentLinkService.getLink(any(PermanentLinkObject.class))).thenThrow(new ObjectNotFoundException("gone"));
+
+    Map<String, String> missingPost = new HashMap<>();
+    missingPost.put("activityId", "999");
+    NotificationInfo noParameter = NotificationInfo.instance().setId("7").setFrom("bob");
+    NotificationInfo blankParameter = NotificationInfo.instance().setId("8").setFrom("bob").setOwnerParameter(new HashMap<>(Map.of("activityId", " ")));
+    NotificationInfo goneParameter = NotificationInfo.instance().setId("9").setFrom("bob").setOwnerParameter(missingPost);
+
+    assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, noParameter).activityUrl());
+    assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, blankParameter).activityUrl());
+    NotificationModel gone = NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, goneParameter);
+    assertNull(gone.activityUrl());
+    assertEquals("9", gone.id());
+    assertNull(NotificationToolUtils.toNotificationModel(webNotificationService, goneParameter).activityUrl());
+    verify(permanentLinkService, times(1)).getLink(any(PermanentLinkObject.class));
   }
 
 }
