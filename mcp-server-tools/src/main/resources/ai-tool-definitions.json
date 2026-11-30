@@ -1101,7 +1101,7 @@
       "name": "get_content_types",
       "icon": "fa-sitemap",
       "title": "List content types that support categories",
-      "description": "List the content types that can be categorized - the values to pass as content_type to get_categories_of_content, add_content_to_category and remove_content_from_category (e.g. document, space, activity). Note: email content is categorized through its own dedicated list_email_categories / add_email_category / remove_email_category tools, so use those for email.",
+      "description": "List the content types that can be filed under a category (e.g. document, space, activity): the values to pass as content_type to get_categories_of_content, add_content_to_category and remove_content_from_category. Not the content types get_content_by_type_and_id can read, which get_readable_content_types lists. Email is categorized through its own list_email_categories / add_email_category / remove_email_category tools, so use those for email.",
       "input_schema": {
         "type": "object",
         "properties": {}
