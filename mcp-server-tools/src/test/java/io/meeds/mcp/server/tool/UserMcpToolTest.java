@@ -70,7 +70,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void getUserByUsername() {
+  void getUserByUsername() throws IllegalAccessException {
     UserModel user = userMcpTool.getUserByUsername(USERNAME);
 
     assertNotNull(user);
