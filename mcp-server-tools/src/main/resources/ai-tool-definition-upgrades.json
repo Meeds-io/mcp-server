@@ -13,6 +13,12 @@
         "8ea8b76b64c63044f4eff6cab1fe96fe728b3a5b4baf886c4d56c9ff3356a10f",
         "3949cdcdf23c14695d3f50f1c8d91a3c849b52af078f83018f0e7ae9007d5b8b"
       ]
+    },
+    {
+      "name": "get_content_types",
+      "replaced_definitions": [
+        "c6663e49d2b9a4c45727c29520254798ea699a2515adfb093650fad2675fa695"
+      ]
     }
   ]
 }
