@@ -228,9 +228,9 @@ class NotificationToolUtilsTest {
 
   /**
    * A task notification reuses the activityId parameter for a value that is
-   * no post (« -samueltest », « 175-root », « project.152 » on the test
-   * platform, 30 Nov): it gets no link and the permanent links are not asked;
-   * a comment id still gets its post's link.
+   * no post (« -samueltest », « 175-root », « project.152 »): it gets no
+   * link and the permanent links are not asked; a comment id still gets its
+   * post's link.
    * Mutants: the id-form guard dropped (junk links come back); the
    * « comment » prefix refused.
    */
