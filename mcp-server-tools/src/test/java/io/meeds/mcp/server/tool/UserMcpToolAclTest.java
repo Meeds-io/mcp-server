@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
@@ -35,7 +36,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +51,7 @@ import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.portal.config.model.PortalConfig;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.services.user.UserStateModel;
 import org.exoplatform.services.user.UserStateService;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
@@ -55,6 +60,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.manager.RelationshipManager;
 import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
+import org.exoplatform.social.core.relationship.model.Relationship;
 import org.exoplatform.social.core.space.SpaceUtils;
 
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
@@ -84,6 +90,8 @@ class UserMcpToolAclTest {
 
   private final UserStateService                      userStateService       = mock(UserStateService.class);
 
+  private final RelationshipManager                   relationshipManager    = mock(RelationshipManager.class);
+
   private final org.exoplatform.services.security.Identity viewerAclIdentity =
                                                                              new org.exoplatform.services.security.Identity(VIEWER,
                                                                                                                             List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP,
@@ -95,7 +103,7 @@ class UserMcpToolAclTest {
                                                                                   userAcl,
                                                                                   mock(TranslationService.class),
                                                                                   portalConfigService,
-                                                                                  mock(RelationshipManager.class),
+                                                                                  relationshipManager,
                                                                                   userStateService);
 
   @BeforeEach
@@ -291,6 +299,291 @@ class UserMcpToolAclTest {
 
     assertTrue(users.get(0).getProfilePageUrl().endsWith("/profile/zoe"));
     verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
+  }
+
+  @Test
+  void listUserConnectionsRefusedWhenTheViewerMayNotViewTheUser() {
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+
+    assertEquals(DENIED.formatted("zoe"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("zoe", 0, 10)).getMessage());
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("nobody", 0, 10)).getMessage());
+    verifyNoInteractions(relationshipManager);
+  }
+
+  @Test
+  void listUserConnectionsGivesAGuestOnlyTheConnectionsTheyMayView() throws Exception {
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    ListAccess<Identity> connections = listAccess(userIdentity("zoe"), userIdentity("userc"));
+    when(relationshipManager.getConnections(userb)).thenReturn(connections);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
+
+    assertEquals(List.of("userc"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
+  }
+
+  @Test
+  void listUserConnectionsGivesAnInternalViewerEveryConnection() throws Exception {
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    ListAccess<Identity> connections = listAccess(userIdentity("zoe"), userIdentity("userc"));
+    when(relationshipManager.getConnections(userb)).thenReturn(connections);
+
+    assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
+    verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
+  }
+
+  @Test
+  void getConnectionStatusRefusedWhenTheViewerMayNotViewTheUser() {
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+
+    assertEquals(DENIED.formatted("zoe"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.getConnectionStatus("zoe")).getMessage());
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.getConnectionStatus("nobody")).getMessage());
+    verify(relationshipManager, never()).getStatus(any(), any());
+  }
+
+  /**
+   * A guest reads their relationship with a user they may not view when they
+   * have one, here a request that user sent them, as they may accept it.
+   * Mutant: the relationship ignored, which refuses it.
+   */
+  @Test
+  void getConnectionStatusAnswersAGuestAboutAUserTheyHaveARequestFrom() throws Exception {
+    Identity me = userIdentity(VIEWER);
+    Identity zoe = userIdentity("zoe");
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(relationshipManager.get(me, zoe)).thenReturn(new Relationship(zoe, me, Relationship.Type.PENDING));
+    when(relationshipManager.getStatus(me, zoe)).thenReturn(Relationship.Type.PENDING);
+
+    assertEquals("PENDING", userMcpTool.getConnectionStatus("zoe"));
+  }
+
+  /**
+   * An internal caller reads no relationship to be let through the guest
+   * check. Mutant: the relationship read before the guest test.
+   */
+  @Test
+  void acceptConnectionRequestReadsTheRelationshipOnceForAnInternalViewer() throws Exception {
+    org.exoplatform.services.security.Identity internalViewer = internalViewer();
+    ConversationState.setCurrent(new ConversationState(internalViewer));
+    Identity me = userIdentity("internal");
+    Identity zoe = userIdentity("zoe");
+    when(identityManager.getOrCreateUserIdentity("internal")).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(relationshipManager.get(zoe, me)).thenReturn(new Relationship(zoe, me, Relationship.Type.PENDING));
+
+    userMcpTool.acceptConnectionRequest("zoe");
+
+    verify(relationshipManager).get(zoe, me);
+    verify(relationshipManager, never()).get(me, zoe);
+  }
+
+  @Test
+  void getConnectionStatusAnswersAGuestAboutAUserTheyMayView() throws Exception {
+    Identity me = userIdentity(VIEWER);
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    when(relationshipManager.getStatus(me, userb)).thenReturn(Relationship.Type.CONFIRMED);
+
+    assertEquals("CONFIRMED", userMcpTool.getConnectionStatus("userb"));
+  }
+
+  @Test
+  void getConnectionStatusNamesAnUnknownUserToAnInternalViewer() {
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+
+    assertEquals("User 'nobody' doesn't exist. Use search_users to find a valid username.",
+                 assertThrows(IllegalArgumentException.class, () -> userMcpTool.getConnectionStatus("nobody")).getMessage());
+  }
+
+  @Test
+  void listConnectionSuggestionsGivesAGuestOnlyTheUsersTheyMayView() {
+    Identity me = userIdentity(VIEWER);
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    Map<Identity, Integer> suggestions = new LinkedHashMap<>();
+    for (String username : List.of("zoe", "userc")) {
+      Identity identity = userIdentity(username);
+      suggestions.put(identity, 1);
+      when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
+    }
+    when(relationshipManager.getSuggestions(me, 0, 0, 10)).thenReturn(suggestions);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
+
+    assertEquals(List.of("userc"), usernames(userMcpTool.listConnectionSuggestions(10)));
+
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    when(identityManager.getOrCreateUserIdentity("internal")).thenReturn(me);
+    assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listConnectionSuggestions(10)));
+  }
+
+  /**
+   * A guest gets the presence of the online users they may view only, and the
+   * offset counts those users: here it skips userc, the first one viewable,
+   * never zoe. An internal viewer gets every online user.
+   */
+  @Test
+  void listOnlineUsersGivesAGuestOnlyTheUsersTheyMayView() {
+    when(userStateService.online()).thenReturn(List.of(new UserStateModel("zoe", 0L, "available"),
+                                                       new UserStateModel("userc", 0L, "available"),
+                                                       new UserStateModel("userd", 0L, "available")));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userd", viewerAclIdentity)).thenReturn(true);
+
+    assertEquals(List.of("userc", "userd"), userMcpTool.listOnlineUsers(0, 10).stream().map(OnlineStatusModel::username).toList());
+    assertEquals(List.of("userd"), userMcpTool.listOnlineUsers(1, 10).stream().map(OnlineStatusModel::username).toList());
+
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    assertEquals(List.of("zoe", "userc", "userd"),
+                 userMcpTool.listOnlineUsers(0, 10).stream().map(OnlineStatusModel::username).toList());
+  }
+
+  /**
+   * A guest's page of connections is read by batches until it is full, and its
+   * offset counts the connections the guest may view: of 150 connections, only
+   * the 121st and the 141st are viewable, so offset 1 gives the 141st alone.
+   * Mutants: a single batch, which returns nothing; the offset counting every
+   * connection, which returns both.
+   */
+  @Test
+  void listUserConnectionsReadsAGuestsPageAcrossBatchesWithAnOffsetAmongViewableUsers() throws Exception {
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    Identity[] connections = new Identity[150];
+    for (int i = 0; i < connections.length; i++) {
+      connections[i] = userIdentity("user" + i);
+    }
+    ListAccess<Identity> listAccess = listAccess(connections);
+    when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user120", viewerAclIdentity)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user140", viewerAclIdentity)).thenReturn(true);
+
+    assertEquals(List.of("user120", "user140"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
+    assertEquals(List.of("user140"), usernames(userMcpTool.listUserConnections("userb", 1, 10)));
+  }
+
+  /**
+   * A guest's page reads at most 1000 connections: a viewable 1001st one is
+   * not reached. Mutant: the ceiling removed, which returns it.
+   */
+  @Test
+  void listUserConnectionsStopsAGuestsPageAfterItsMaximumRead() throws Exception {
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    Identity[] connections = new Identity[1100];
+    for (int i = 0; i < connections.length; i++) {
+      connections[i] = userIdentity("user" + i);
+    }
+    ListAccess<Identity> listAccess = listAccess(connections);
+    when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user1000", viewerAclIdentity)).thenReturn(true);
+
+    assertTrue(userMcpTool.listUserConnections("userb", 0, 10).isEmpty());
+  }
+
+  @Test
+  void sendConnectionRequestRefusedToAGuestForAUserTheyMayNotView() throws Exception {
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+
+    assertEquals(DENIED.formatted("zoe"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.sendConnectionRequest("zoe")).getMessage());
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.sendConnectionRequest("nobody")).getMessage());
+    verifyNoInteractions(relationshipManager);
+  }
+
+  @Test
+  void sendConnectionRequestLetsAGuestInviteAUserTheyMayView() throws Exception {
+    Identity me = userIdentity(VIEWER);
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+
+    userMcpTool.sendConnectionRequest("userb");
+
+    verify(relationshipManager).inviteToConnect(me, userb);
+  }
+
+  /**
+   * A guest answers a request they received from a user they may not view,
+   * since they have a relationship with them; with no relationship, the answer
+   * is the one of an unknown user. Mutant: the relationship ignored, which
+   * refuses the request the guest received.
+   */
+  @Test
+  void acceptAndRefuseConnectionRequestLetAGuestAnswerARequestTheyReceived() throws Exception {
+    Identity me = userIdentity(VIEWER);
+    Identity zoe = userIdentity("zoe");
+    Identity userc = userIdentity("userc");
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(identityManager.getOrCreateUserIdentity("userc")).thenReturn(userc);
+    Relationship request = new Relationship(zoe, me, Relationship.Type.PENDING);
+    when(relationshipManager.get(zoe, me)).thenReturn(request);
+    when(relationshipManager.get(me, zoe)).thenReturn(request);
+
+    userMcpTool.acceptConnectionRequest("zoe");
+    userMcpTool.refuseConnectionRequest("zoe");
+
+    verify(relationshipManager).confirm(me, zoe);
+    verify(relationshipManager).deny(me, zoe);
+    assertEquals(DENIED.formatted("userc"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.acceptConnectionRequest("userc")).getMessage());
+    assertEquals(DENIED.formatted("userc"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.refuseConnectionRequest("userc")).getMessage());
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.acceptConnectionRequest("nobody")).getMessage());
+  }
+
+  /**
+   * A guest withdraws a relationship they have with a user they may not view;
+   * with none, the answer is the one of an unknown user, never "no
+   * relationship", which would tell that the account exists.
+   */
+  @Test
+  void removeConnectionAnswersAGuestWithNoRelationshipAsAboutAnUnknownUser() throws Exception {
+    Identity me = userIdentity(VIEWER);
+    Identity zoe = userIdentity("zoe");
+    Identity userc = userIdentity("userc");
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(identityManager.getOrCreateUserIdentity("userc")).thenReturn(userc);
+    Relationship sent = new Relationship(me, zoe, Relationship.Type.PENDING);
+    when(relationshipManager.get(me, zoe)).thenReturn(sent);
+
+    userMcpTool.removeConnection("zoe");
+
+    verify(relationshipManager).delete(sent);
+    assertEquals(DENIED.formatted("userc"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.removeConnection("userc")).getMessage());
+  }
+
+  private List<String> usernames(List<UserModel> users) {
+    return users.stream().map(UserModel::getUsername).toList();
+  }
+
+  @SuppressWarnings("unchecked")
+  private ListAccess<Identity> listAccess(Identity... identities) throws Exception {
+    ListAccess<Identity> listAccess = mock(ListAccess.class);
+    when(listAccess.load(anyInt(), anyInt())).thenAnswer(invocation -> {
+      int from = Math.min(invocation.getArgument(0, Integer.class), identities.length);
+      int to = Math.min(from + invocation.getArgument(1, Integer.class), identities.length);
+      return Arrays.copyOfRange(identities, from, to);
+    });
+    for (Identity identity : identities) {
+      when(identityManager.getOrCreateUserIdentity(identity.getRemoteId())).thenReturn(identity);
+    }
+    return listAccess;
   }
 
   @SuppressWarnings("unchecked")

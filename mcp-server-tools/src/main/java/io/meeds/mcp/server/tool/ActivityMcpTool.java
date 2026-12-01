@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -1376,6 +1377,11 @@ public class ActivityMcpTool implements McpToolPlugin {
     }
   }
 
+  /**
+   * Lists the users who liked an activity the caller may view. A guest caller
+   * ({@code UserToolUtils#viewableBy}) gets only the likers they may view, the
+   * offset and the limit applying to those.
+   */
   public List<UserModel> getActivityLikers(long activityId,
                                            Integer offset,
                                            Integer limit) throws IllegalAccessException, ObjectNotFoundException {
@@ -1392,13 +1398,15 @@ public class ActivityMcpTool implements McpToolPlugin {
       return Collections.emptyList();
     } else {
       String currentUsername = currentUserIdentity.getUserId();
+      Predicate<String> viewable = UserToolUtils.viewableBy(userAcl, currentUserIdentity);
       return Stream.of(likerIdentityIds)
-                   .skip(getInteger(offset, DEFAULT_OFFSET))
-                   .limit(clampLimit(limit, DEFAULT_LIMIT))
                    .map(Long::parseLong)
                    .map(identityManager::getIdentity)
                    .filter(Objects::nonNull)
                    .map(Identity::getRemoteId)
+                   .filter(viewable)
+                   .skip(getInteger(offset, DEFAULT_OFFSET))
+                   .limit(clampLimit(limit, DEFAULT_LIMIT))
                    .map(u -> UserToolUtils.toUserModel(identityManager,
                                                        profilePropertyService,
                                                        userAcl,
