@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -43,6 +44,7 @@ import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 public class UserToolUtils {
 
@@ -51,6 +53,9 @@ public class UserToolUtils {
   private static final String              PROFILE_PROPERTY_OBJECT_TYPE = "propertySettingOption";
 
   private static final Map<String, String> DEFAULT_SITE_BY_USER         = new ConcurrentHashMap<>();
+
+  /** The most users a guest's page of a space's users reads. */
+  public static final int                  MAX_GUEST_USERS_SCANNED      = 1000;
 
   private UserToolUtils() {
     // Utils
@@ -130,6 +135,35 @@ public class UserToolUtils {
       }
       return userModel;
     }
+  }
+
+  /**
+   * Returns the test a username listed to the caller must pass: for a guest
+   * caller ({@link UserAclPlugin#isGuest}), the user must be one social's user
+   * ACL plugin grants them with VIEW, as the profile page decides it; for any
+   * other caller, every user passes.
+   *
+   * @param userAcl the portal ACL service
+   * @param viewer  the caller's security identity
+   * @return the test, on a username
+   */
+  public static Predicate<String> viewableBy(UserACL userAcl, org.exoplatform.services.security.Identity viewer) {
+    if (!UserAclPlugin.isGuest(viewer)) {
+      return username -> true;
+    }
+    return username -> username != null && userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, username, viewer);
+  }
+
+  /**
+   * Returns how many users of a list a caller's page may read: for a guest
+   * caller, whose page keeps only the users they may view,
+   * {@value #MAX_GUEST_USERS_SCANNED}; for any other caller, all of them.
+   *
+   * @param viewer the caller's security identity
+   * @return the number of users the page may read
+   */
+  public static long usersScannedFor(org.exoplatform.services.security.Identity viewer) {
+    return UserAclPlugin.isGuest(viewer) ? MAX_GUEST_USERS_SCANNED : Long.MAX_VALUE;
   }
 
   public static List<Identity> getUserIdentities(IdentityManager identityManager, List<String> usersToInvite) {

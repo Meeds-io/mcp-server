@@ -117,7 +117,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void sendConnectionRequestThenStatusIsPending() {
+  void sendConnectionRequestThenStatusIsPending() throws Exception {
     identityManager.getOrCreateUserIdentity("demo");
 
     userMcpTool.sendConnectionRequest("demo");
@@ -131,7 +131,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void acceptIncomingConnectionRequest() {
+  void acceptIncomingConnectionRequest() throws Exception {
     Identity mary = identityManager.getOrCreateUserIdentity("mary");
     Identity john = identityManager.getOrCreateUserIdentity(USERNAME);
     // mary invites john
