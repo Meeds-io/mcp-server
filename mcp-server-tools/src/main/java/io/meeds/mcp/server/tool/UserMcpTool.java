@@ -22,6 +22,7 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.buildExperiences;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.viewableBy;
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
 import java.io.ByteArrayInputStream;
@@ -36,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -88,6 +90,12 @@ public class UserMcpTool implements McpToolPlugin {
   private static final String     PHONES_SETTING     = "phones";
 
   private static final String     USER_NOT_FOUND     = "User '%s' doesn't exist. Use search_users to find a valid username.";
+
+  /** The connections a guest's page reads at once. */
+  private static final int        GUEST_CONNECTIONS_BATCH       = 100;
+
+  /** The most connections a guest's page reads before it stops short. */
+  private static final int        MAX_GUEST_CONNECTIONS_SCANNED = 1000;
 
   private static final String     USER_ACCESS_DENIED =
                                                      "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
@@ -354,28 +362,93 @@ public class UserMcpTool implements McpToolPlugin {
     return toUserModels(listAccess.load(getInteger(offset, DEFAULT_OFFSET), clampLimit(limit, DEFAULT_LIMIT)));
   }
 
+  /**
+   * Lists the connections of a user. A guest caller gets them only for a user
+   * they may view, with the same answer as {@link #getUserByUsername} for a
+   * user that does not exist, is disabled or is refused, and only the
+   * connections they may view, the offset and the limit applying to those:
+   * the connections are read by batches until the page is full, the list
+   * ends, or {@value #MAX_GUEST_CONNECTIONS_SCANNED} connections were read.
+   *
+   * @throws IllegalAccessException when the caller is a guest and no enabled
+   *           user they may view has this username
+   */
   @SneakyThrows
   public List<UserModel> listUserConnections(String username, Integer offset, Integer limit) {
-    ListAccess<Identity> listAccess = relationshipManager.getConnections(requireIdentity(username));
-    return toUserModels(listAccess.load(getInteger(offset, DEFAULT_OFFSET), clampLimit(limit, DEFAULT_LIMIT)));
+    Identity identity = findIdentity(username);
+    checkGuestMayView(username, identity);
+    if (identity == null) {
+      throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
+    }
+    ListAccess<Identity> listAccess = relationshipManager.getConnections(identity);
+    int pageOffset = getInteger(offset, DEFAULT_OFFSET);
+    int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
+    if (!UserAclPlugin.isGuest(getCurrentUserAclIdentity())) {
+      return toUserModels(listAccess.load(pageOffset, pageLimit));
+    }
+    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
+    List<String> page = new ArrayList<>();
+    int skipped = 0;
+    for (int read = 0; read < MAX_GUEST_CONNECTIONS_SCANNED && page.size() < pageLimit; read += GUEST_CONNECTIONS_BATCH) {
+      Identity[] batch = listAccess.load(read, GUEST_CONNECTIONS_BATCH);
+      if (ArrayUtils.isEmpty(batch)) {
+        break;
+      }
+      for (Identity connection : batch) {
+        if (page.size() < pageLimit && viewable.test(connection.getRemoteId())) {
+          if (skipped < pageOffset) {
+            skipped++;
+          } else {
+            page.add(connection.getRemoteId());
+          }
+        }
+      }
+      if (batch.length < GUEST_CONNECTIONS_BATCH) {
+        break;
+      }
+    }
+    return page.stream().map(this::user).filter(Objects::nonNull).toList();
   }
 
-  public String getConnectionStatus(String username) {
-    Relationship.Type type = relationshipManager.getStatus(me(), requireIdentity(username));
+  /**
+   * Returns the caller's relationship with a user. A guest caller gets it only
+   * for a user they may view or already have a relationship with, with the
+   * same answer as {@link #getUserByUsername} for a user that does not exist,
+   * is disabled or is refused.
+   *
+   * @throws IllegalAccessException when the caller is a guest and no enabled
+   *           user they may view has this username
+   */
+  public String getConnectionStatus(String username) throws IllegalAccessException {
+    Identity identity = findIdentity(username);
+    checkGuestMayReach(username, identity, isGuestRelatedTo(identity));
+    if (identity == null) {
+      throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
+    }
+    Relationship.Type type = relationshipManager.getStatus(me(), identity);
     return type == null ? "NOT_CONNECTED" : type.name();
   }
 
+  /**
+   * Suggests users to connect with. A guest caller gets only the users they
+   * may view, so possibly fewer than {@code limit}.
+   */
   public List<UserModel> listConnectionSuggestions(Integer limit) {
     Map<Identity, Integer> suggestions = relationshipManager.getSuggestions(me(), 0, 0, clampLimit(limit, DEFAULT_LIMIT));
-    return suggestions.keySet()
-                      .stream()
-                      .map(Identity::getRemoteId)
-                      .map(this::user)
-                      .toList();
+    return toViewableUserModels(suggestions.keySet().toArray(new Identity[0]));
   }
 
+  /**
+   * Sends a connection request. A guest caller may send one only to a user they
+   * may view, with the same answer as {@link #getUserByUsername} for a user
+   * that does not exist, is disabled or is refused.
+   *
+   * @param username the user to invite
+   */
   @SneakyThrows
   public void sendConnectionRequest(String username) {
+    Identity found = findIdentity(username);
+    checkGuestMayView(username, found);
     Identity target = requireIdentity(username);
     Identity currentIdentity = me();
     if (StringUtils.equals(target.getRemoteId(), currentIdentity.getRemoteId())) {
@@ -398,8 +471,10 @@ public class UserMcpTool implements McpToolPlugin {
    */
   @SneakyThrows
   public void acceptConnectionRequest(String username) {
-    Identity sender = requireIdentity(username);
     Identity currentIdentity = me();
+    Identity found = findIdentity(username);
+    checkGuestMayReach(username, found, isGuestRelatedTo(found));
+    Identity sender = requireIdentity(username);
     Relationship relationship = relationshipManager.get(sender, currentIdentity);
     if (relationship == null || relationship.getStatus() != Relationship.Type.PENDING || !isReceiver(relationship, currentIdentity)) {
       throw new IllegalStateException("There is no pending connection request from '%s'. Use list_connection_requests to see incoming requests.".formatted(username));
@@ -415,8 +490,10 @@ public class UserMcpTool implements McpToolPlugin {
    */
   @SneakyThrows
   public void refuseConnectionRequest(String username) {
-    Identity sender = requireIdentity(username);
     Identity currentIdentity = me();
+    Identity found = findIdentity(username);
+    checkGuestMayReach(username, found, isGuestRelatedTo(found));
+    Identity sender = requireIdentity(username);
     Relationship relationship = relationshipManager.get(sender, currentIdentity);
     if (relationship == null || relationship.getStatus() != Relationship.Type.PENDING || !isReceiver(relationship, currentIdentity)) {
       throw new IllegalStateException("There is no pending connection request from '%s'.".formatted(username));
@@ -424,8 +501,18 @@ public class UserMcpTool implements McpToolPlugin {
     relationshipManager.deny(currentIdentity, sender);
   }
 
+  /**
+   * Removes the relationship of the current user with a user. A guest caller
+   * gets the same answer as {@link #getUserByUsername} for a user that does
+   * not exist, is disabled, or whom they may not view and have no
+   * relationship with.
+   *
+   * @param username the other user
+   */
   @SneakyThrows
   public void removeConnection(String username) {
+    Identity found = findIdentity(username);
+    checkGuestMayReach(username, found, isGuestRelatedTo(found));
     Identity other = requireIdentity(username);
     Relationship relationship = relationshipManager.get(me(), other);
     if (relationship == null) {
@@ -692,13 +779,19 @@ public class UserMcpTool implements McpToolPlugin {
                                  state == null || state.getLastActivity() <= 0 ? null : formatDate(state.getLastActivity()));
   }
 
+  /**
+   * Lists the online users. A guest caller gets only the users they may view,
+   * the offset and the limit applying to those.
+   */
   @SuppressWarnings("deprecation") // UserStateModel.getLastActivity has no non-deprecated replacement yet
   public List<OnlineStatusModel> listOnlineUsers(Integer offset, Integer limit) {
     List<UserStateModel> online = userStateService.online();
     if (online == null) {
       return Collections.emptyList();
     }
+    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
     return online.stream()
+                 .filter(state -> viewable.test(state.getUserId()))
                  .skip(getInteger(offset, DEFAULT_OFFSET))
                  .limit(clampLimit(limit, DEFAULT_LIMIT))
                  .map(state -> new OnlineStatusModel(state.getUserId(),
@@ -737,6 +830,17 @@ public class UserMcpTool implements McpToolPlugin {
   }
 
   /**
+   * Tells whether the caller is a guest with a relationship (any the
+   * platform keeps: a request received or sent, a connection, an ignored one) with the given user; reads no
+   * relationship for any other caller.
+   */
+  private boolean isGuestRelatedTo(Identity identity) {
+    return identity != null
+           && UserAclPlugin.isGuest(getCurrentUserAclIdentity())
+           && relationshipManager.get(me(), identity) != null;
+  }
+
+  /**
    * Refuses a guest caller ({@link UserAclPlugin#isGuest}) a user that does not
    * exist, is disabled, or that social's user ACL plugin does not grant them
    * with VIEW, checked on the username of the identity found, with one answer
@@ -744,12 +848,37 @@ public class UserMcpTool implements McpToolPlugin {
    * caller passes.
    */
   private void checkGuestMayView(String username, Identity identity) throws IllegalAccessException {
+    checkGuestMayReach(username, identity, false);
+  }
+
+  /**
+   * Refuses a guest caller a user as {@link #checkGuestMayView} does, unless
+   * the guest already has a relationship with that enabled user, which the
+   * guest may then answer or withdraw.
+   */
+  private void checkGuestMayReach(String username, Identity identity, boolean related) throws IllegalAccessException {
     org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
     if (UserAclPlugin.isGuest(viewer)
         && (identity == null || !identity.isEnable()
-            || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer))) {
+            || (!related && !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer)))) {
       throw new IllegalAccessException(USER_ACCESS_DENIED.formatted(username));
     }
+  }
+
+  /**
+   * Converts identities to users, keeping for a guest caller only the users
+   * they may view ({@code viewableBy}).
+   */
+  private List<UserModel> toViewableUserModels(Identity[] identities) {
+    if (ArrayUtils.isEmpty(identities)) {
+      return Collections.emptyList();
+    }
+    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
+    return Stream.of(identities)
+                 .map(Identity::getRemoteId)
+                 .filter(viewable)
+                 .map(this::user)
+                 .toList();
   }
 
   private UserModel user(String username) {
