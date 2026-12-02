@@ -86,7 +86,6 @@ import io.meeds.social.space.constant.SpaceVisibility;
 import io.meeds.social.space.template.model.SpaceTemplate;
 import io.meeds.social.space.template.service.SpaceTemplateService;
 import io.meeds.social.translation.service.TranslationService;
-import io.meeds.social.user.plugin.UserAclPlugin;
 
 import lombok.SneakyThrows;
 
