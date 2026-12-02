@@ -837,14 +837,14 @@ class SpaceMcpToolAclTest {
     when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), same(alice))).thenReturn(true);
 
     AtomicInteger checks = new AtomicInteger();
-    Predicate<String> test = spaceMcpTool.viewableByEveryReader(new String[] { "alice" }, checks);
+    Predicate<String> test = UserToolUtils.viewableByEveryReader(userAcl, new String[] { "alice" }, checks);
     assertTrue(test.test("zoe"));
     assertTrue(test.test("userd"));
     verify(userAcl, times(1)).getUserIdentity("alice");
     assertEquals(2, checks.get());
 
-    assertFalse(spaceMcpTool.viewableByEveryReader(new String[] { "alice", "ghost" }, checks).test("zoe"));
-    assertFalse(spaceMcpTool.viewableByEveryReader(new String[0], checks).test("zoe"));
+    assertFalse(UserToolUtils.viewableByEveryReader(userAcl, new String[] { "alice", "ghost" }, checks).test("zoe"));
+    assertFalse(UserToolUtils.viewableByEveryReader(userAcl, new String[0], checks).test("zoe"));
   }
 
   /**
