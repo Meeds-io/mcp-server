@@ -91,6 +91,7 @@ import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.portal.permlink.service.PermanentLinkService;
 import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 import org.exoplatform.upload.UploadService;
 
@@ -321,14 +322,25 @@ public class ActivityMcpTool implements McpToolPlugin {
    *                   {@link io.meeds.mcp.server.tool.util.McpToolPluginUtils#MAX_LIMIT}
    * @return the activities, each one with its author and space reduced to
    *         what names them
-   * @throws ObjectNotFoundException when the user doesn't exist
+   * @throws ObjectNotFoundException when the user doesn't exist and the caller
+   *           is not a guest
+   * @throws IllegalAccessException when the caller is a guest
+   *           ({@link UserAclPlugin#isGuest}) and no enabled user they may view
+   *           with social's user ACL plugin has this username: one answer for
+   *           a user that does not exist, is disabled or is refused, so that it
+   *           does not tell whether an account exists
    */
   public List<ActivitySummaryModel> getUserActivityStream(String username,
                                                    Integer offset,
-                                                   Integer limit) throws ObjectNotFoundException {
+                                                   Integer limit) throws ObjectNotFoundException, IllegalAccessException {
     org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
     String targetUsername = username != null && username.startsWith("@") ? username.substring(1) : username;
     Identity ownerIdentity = identityManager.getOrCreateUserIdentity(targetUsername);
+    if (UserAclPlugin.isGuest(viewer)
+        && (ownerIdentity == null || !ownerIdentity.isEnable()
+            || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, ownerIdentity.getRemoteId(), viewer))) {
+      throw new IllegalAccessException(UserToolUtils.USER_ACCESS_DENIED.formatted(username));
+    }
     if (ownerIdentity == null) {
       throw new ObjectNotFoundException("User '%s' doesn't exist. Use search_users to find a valid username.".formatted(username));
     }
@@ -1380,7 +1392,10 @@ public class ActivityMcpTool implements McpToolPlugin {
   /**
    * Lists the users who liked an activity the caller may view. A guest caller
    * ({@code UserToolUtils#viewableBy}) gets only the likers they may view, the
-   * offset and the limit applying to those.
+   * offset and the limit applying to those ({@code UserToolUtils#viewablePage});
+   * for every caller, a liker who was deleted or disabled, or whose identity
+   * cannot be read, is left out before the offset and the limit, which count
+   * only the likers the page can list.
    */
   public List<UserModel> getActivityLikers(long activityId,
                                            Integer offset,
@@ -1399,15 +1414,17 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else {
       String currentUsername = currentUserIdentity.getUserId();
       Predicate<String> viewable = UserToolUtils.viewableBy(userAcl, currentUserIdentity);
-      return Stream.of(likerIdentityIds)
-                   .map(Long::parseLong)
-                   .map(identityManager::getIdentity)
-                   .filter(Objects::nonNull)
-                   .map(Identity::getRemoteId)
-                   .filter(viewable)
-                   .skip(getInteger(offset, DEFAULT_OFFSET))
-                   .limit(clampLimit(limit, DEFAULT_LIMIT))
-                   .map(u -> UserToolUtils.toUserModel(identityManager,
+      return UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
+                                              .map(Long::parseLong)
+                                              .map(identityManager::getIdentity)
+                                              .iterator(),
+                                        identity -> identity.isDeleted() || !identity.isEnable() ? null : identity.getRemoteId(),
+                                        viewable,
+                                        getInteger(offset, DEFAULT_OFFSET),
+                                        clampLimit(limit, DEFAULT_LIMIT))
+                          .stream()
+                          .map(Identity::getRemoteId)
+                          .map(u -> UserToolUtils.toUserModel(identityManager,
                                                        profilePropertyService,
                                                        userAcl,
                                                        translationService,

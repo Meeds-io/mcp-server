@@ -22,7 +22,9 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.buildExperiences;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.MAX_GUEST_REFUSED_CHECKS;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.viewableBy;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.viewablePage;
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
 import java.io.ByteArrayInputStream;
@@ -74,6 +76,7 @@ import io.meeds.mcp.server.tool.model.ProfileFieldVisibilityModel;
 import io.meeds.mcp.server.tool.model.ProfileFieldVisibilityModel.ToggleableField;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
+import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -94,11 +97,6 @@ public class UserMcpTool implements McpToolPlugin {
   /** The connections a guest's page reads at once. */
   private static final int        GUEST_CONNECTIONS_BATCH       = 100;
 
-  /** The most connections a guest's page reads before it stops short. */
-  private static final int        MAX_GUEST_CONNECTIONS_SCANNED = 1000;
-
-  private static final String     USER_ACCESS_DENIED =
-                                                     "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
 
   private IdentityManager         identityManager;
 
@@ -367,8 +365,8 @@ public class UserMcpTool implements McpToolPlugin {
    * they may view, with the same answer as {@link #getUserByUsername} for a
    * user that does not exist, is disabled or is refused, and only the
    * connections they may view, the offset and the limit applying to those:
-   * the connections are read by batches until the page is full, the list
-   * ends, or {@value #MAX_GUEST_CONNECTIONS_SCANNED} connections were read.
+   * the connections are read by batches, as far as
+   * {@link UserToolUtils#viewablePage} needs.
    *
    * @throws IllegalAccessException when the caller is a guest and no enabled
    *           user they may view has this username
@@ -386,27 +384,15 @@ public class UserMcpTool implements McpToolPlugin {
     if (!UserAclPlugin.isGuest(getCurrentUserAclIdentity())) {
       return toUserModels(listAccess.load(pageOffset, pageLimit));
     }
-    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-    List<String> page = new ArrayList<>();
-    int skipped = 0;
-    for (int read = 0; read < MAX_GUEST_CONNECTIONS_SCANNED && page.size() < pageLimit; read += GUEST_CONNECTIONS_BATCH) {
-      Identity[] batch = listAccess.load(read, GUEST_CONNECTIONS_BATCH);
-      if (ArrayUtils.isEmpty(batch)) {
-        break;
-      }
-      for (Identity connection : batch) {
-        if (page.size() < pageLimit && viewable.test(connection.getRemoteId())) {
-          if (skipped < pageOffset) {
-            skipped++;
-          } else {
-            page.add(connection.getRemoteId());
-          }
-        }
-      }
-      if (batch.length < GUEST_CONNECTIONS_BATCH) {
-        break;
-      }
-    }
+    List<String> page = viewablePage(Stream.iterate(0, from -> from + GUEST_CONNECTIONS_BATCH)
+                                           .map(from -> loadConnections(listAccess, from))
+                                           .takeWhile(ArrayUtils::isNotEmpty)
+                                           .flatMap(Stream::of)
+                                           .map(Identity::getRemoteId)
+                                           .iterator(),
+                                     viewableBy(userAcl, getCurrentUserAclIdentity()),
+                                     pageOffset,
+                                     pageLimit);
     return page.stream().map(this::user).filter(Objects::nonNull).toList();
   }
 
@@ -431,11 +417,23 @@ public class UserMcpTool implements McpToolPlugin {
 
   /**
    * Suggests users to connect with. A guest caller gets only the users they
-   * may view, so possibly fewer than {@code limit}.
+   * may view: their suggestions are read {@link UserToolUtils#MAX_GUEST_REFUSED_CHECKS}
+   * further than {@code limit}, so that suggestions they may not view do not
+   * leave the page short of the viewable ones that follow
+   * ({@link UserToolUtils#viewablePage}).
    */
   public List<UserModel> listConnectionSuggestions(Integer limit) {
-    Map<Identity, Integer> suggestions = relationshipManager.getSuggestions(me(), 0, 0, clampLimit(limit, DEFAULT_LIMIT));
-    return toViewableUserModels(suggestions.keySet().toArray(new Identity[0]));
+    int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
+    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
+    int read = UserAclPlugin.isGuest(getCurrentUserAclIdentity()) ? pageLimit + MAX_GUEST_REFUSED_CHECKS : pageLimit;
+    Map<Identity, Integer> suggestions = relationshipManager.getSuggestions(me(), 0, 0, read);
+    if (suggestions == null || suggestions.isEmpty()) {
+      return Collections.emptyList();
+    }
+    return viewablePage(suggestions.keySet().stream().map(Identity::getRemoteId).iterator(), viewable, 0, pageLimit)
+                                                                                                                  .stream()
+                                                                                                                  .map(this::user)
+                                                                                                                  .toList();
   }
 
   /**
@@ -781,7 +779,8 @@ public class UserMcpTool implements McpToolPlugin {
 
   /**
    * Lists the online users. A guest caller gets only the users they may view,
-   * the offset and the limit applying to those.
+   * the offset and the limit applying to those
+   * ({@link UserToolUtils#viewablePage}).
    */
   @SuppressWarnings("deprecation") // UserStateModel.getLastActivity has no non-deprecated replacement yet
   public List<OnlineStatusModel> listOnlineUsers(Integer offset, Integer limit) {
@@ -789,11 +788,11 @@ public class UserMcpTool implements McpToolPlugin {
     if (online == null) {
       return Collections.emptyList();
     }
-    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-    return online.stream()
-                 .filter(state -> viewable.test(state.getUserId()))
-                 .skip(getInteger(offset, DEFAULT_OFFSET))
-                 .limit(clampLimit(limit, DEFAULT_LIMIT))
+    return viewablePage(online.iterator(),
+                        UserStateModel::getUserId,
+                        viewableBy(userAcl, getCurrentUserAclIdentity()),
+                        getInteger(offset, DEFAULT_OFFSET),
+                        clampLimit(limit, DEFAULT_LIMIT)).stream()
                  .map(state -> new OnlineStatusModel(state.getUserId(),
                                                      true,
                                                      state.getStatus(),
@@ -819,6 +818,14 @@ public class UserMcpTool implements McpToolPlugin {
       throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
     }
     return identity;
+  }
+
+  /**
+   * Loads a batch of connections, from the given position.
+   */
+  @SneakyThrows
+  private Identity[] loadConnections(ListAccess<Identity> listAccess, int from) {
+    return listAccess.load(from, GUEST_CONNECTIONS_BATCH);
   }
 
   private Identity findIdentity(String username) {
@@ -861,24 +868,8 @@ public class UserMcpTool implements McpToolPlugin {
     if (UserAclPlugin.isGuest(viewer)
         && (identity == null || !identity.isEnable()
             || (!related && !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, identity.getRemoteId(), viewer)))) {
-      throw new IllegalAccessException(USER_ACCESS_DENIED.formatted(username));
+      throw new IllegalAccessException(UserToolUtils.USER_ACCESS_DENIED.formatted(username));
     }
-  }
-
-  /**
-   * Converts identities to users, keeping for a guest caller only the users
-   * they may view ({@code viewableBy}).
-   */
-  private List<UserModel> toViewableUserModels(Identity[] identities) {
-    if (ArrayUtils.isEmpty(identities)) {
-      return Collections.emptyList();
-    }
-    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-    return Stream.of(identities)
-                 .map(Identity::getRemoteId)
-                 .filter(viewable)
-                 .map(this::user)
-                 .toList();
   }
 
   private UserModel user(String username) {
