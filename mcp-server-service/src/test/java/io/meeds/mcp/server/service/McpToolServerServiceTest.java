@@ -478,9 +478,11 @@ class McpToolServerServiceTest {
   /**
    * A saved definition whose text its add-on lists as shipped before takes
    * the shipped description and input schema, and keeps every other saved
-   * value: title, approval, disabled flag and annotations. The persisted copy
-   * carries the new text. Mutants: the replacement removed; the membership
-   * check inverted.
+   * value: title, approval, disabled flag and annotations, but for the
+   * read-only hint, which a persisted definition always takes from its shipped
+   * file (EXO-91197: it tells a space-scoped read from a write). The persisted
+   * copy carries the new text. Mutants: the replacement removed; the
+   * membership check inverted.
    *
    * @param tmp a temporary folder
    */
@@ -490,9 +492,11 @@ class McpToolServerServiceTest {
                                                                                Path tmp) {
     ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
     SimpleToolDefinition shippedAlpha = tool(ALPHA_TOOL, NEW_DESCRIPTION, NEW_SCHEMA, false, false);
+    shippedAlpha.setAnnotations(new ToolAnnotations(null, true, null, null, null, null));
     SimpleToolDefinition savedAlpha = tool(ALPHA_TOOL, OLD_DESCRIPTION, TYPE_OBJECT, true, true);
     savedAlpha.setTitle("Saved title");
     ToolAnnotations savedAnnotations = new ToolAnnotations("Saved title", false, true, null, null, null);
+    ToolAnnotations savedAnnotationsWithShippedHint = new ToolAnnotations("Saved title", true, true, null, null, null);
     savedAlpha.setAnnotations(savedAnnotations);
     String savedBase64 = McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(savedAlpha)));
     storeDefinitions(savedBase64);
@@ -509,7 +513,7 @@ class McpToolServerServiceTest {
     assertEquals("Saved title", alpha.getTitle());
     assertTrue(alpha.isRequireApproval());
     assertTrue(alpha.isDisabled());
-    assertEquals(savedAnnotations, alpha.getAnnotations());
+    assertEquals(savedAnnotationsWithShippedHint, alpha.getAnnotations());
 
     ArgumentCaptor<SettingValue<?>> persisted = ArgumentCaptor.forClass(SettingValue.class);
     verify(settingService).set(any(), any(), any(), persisted.capture());
@@ -1078,7 +1082,8 @@ class McpToolServerServiceTest {
 
   /**
    * Writes an {@code ai-tool-definitions.json} as an add-on ships it, each
-   * input schema a JSON object, not a string.
+   * input schema a JSON object, not a string, and a tool's read-only hint in
+   * its {@code annotations} object when it has one.
    *
    * @param tmp   a temporary folder
    * @param tools the tools, with plain ASCII descriptions
@@ -1087,9 +1092,10 @@ class McpToolServerServiceTest {
   @SneakyThrows
   private URL writeShippedDefinitions(Path tmp, SimpleToolDefinition... tools) {
     String entries = Arrays.stream(tools)
-                                     .map(t -> "{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}".formatted(t.getName(),
-                                                                                                                     t.getDescription(),
-                                                                                                                     t.getInputSchema()))
+                                     .map(t -> "{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s%s}".formatted(t.getName(),
+                                                                                                                       t.getDescription(),
+                                                                                                                       t.getInputSchema(),
+                                                                                                                       shippedReadOnlyHint(t)))
                                      .collect(Collectors.joining(","));
     Path file = tmp.resolve("ai-tool-definitions.json");
     Files.writeString(file, "{\"tools\":[" + entries + "]}", StandardCharsets.UTF_8);
@@ -1109,6 +1115,18 @@ class McpToolServerServiceTest {
     Path file = tmp.resolve("ai-tool-definitions.json");
     Files.writeString(file, json, StandardCharsets.UTF_8);
     return file.toUri().toURL();
+  }
+
+  /**
+   * @param tool a shipped test tool
+   * @return its {@code annotations} member carrying its read-only hint, as an
+   *         add-on's file declares it, or nothing when it has no hint
+   */
+  private static String shippedReadOnlyHint(SimpleToolDefinition tool) {
+    if (tool.getAnnotations() == null || tool.getAnnotations().readOnlyHint() == null) {
+      return "";
+    }
+    return ",\"annotations\":{\"readOnlyHint\":%s}".formatted(tool.getAnnotations().readOnlyHint());
   }
 
   private static SimpleToolDefinition tool(String name,
