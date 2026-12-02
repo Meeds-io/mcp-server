@@ -68,8 +68,11 @@ import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import org.exoplatform.social.core.relationship.model.Relationship;
+import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
@@ -80,6 +83,7 @@ import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -96,6 +100,13 @@ public class UserMcpTool implements McpToolPlugin {
   private static final String     PHONES_SETTING     = "phones";
 
   private static final String     USER_NOT_FOUND     = "User '%s' doesn't exist. Use search_users to find a valid username.";
+
+  /**
+   * The answer of an answer limited to a space for a profile some member of
+   * that space may not view, the PO's text (EXO-95671).
+   */
+  static final String             PROFILE_NOT_SHAREABLE_HERE =
+                                                             "I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.";
 
   /** The connections a guest's page reads at once; any other caller's reads its limit and one more. */
   private static final int        CONNECTIONS_BATCH       = 100;
@@ -117,6 +128,9 @@ public class UserMcpTool implements McpToolPlugin {
 
   @Autowired
   private AttachmentService       attachmentService;
+
+  @Autowired
+  private SpaceService            spaceService;
 
   @Autowired
   private FileService             fileService;
@@ -154,10 +168,16 @@ public class UserMcpTool implements McpToolPlugin {
    * guest gets the same answer for a user that does not exist, is disabled or
    * is refused, so that the answer does not tell whether an account exists.
    *
+   * An answer limited to a space ({@link #getScopeSpaceId()}), which every
+   * member of that space reads, gives the profile only when every member may
+   * view it ({@code UserToolUtils#viewableByEveryReader}), and otherwise
+   * refuses with {@link #PROFILE_NOT_SHAREABLE_HERE}.
+   *
    * @return the user, or null when no enabled user has this username and the
    *         caller is not a guest
    * @throws IllegalAccessException when the caller is a guest and no enabled
-   *           user they may view has this username
+   *           user they may view has this username, or when the answer is
+   *           limited to a space some member of which may not view the user
    */
   public UserModel getUserByUsername(String username) throws IllegalAccessException {
     if (StringUtils.isBlank(username)) {
@@ -168,6 +188,7 @@ public class UserMcpTool implements McpToolPlugin {
     if (identity == null || !identity.isEnable()) {
       return null;
     }
+    checkEveryReaderMayView(identity);
     return user(identity.getRemoteId());
   }
 
@@ -826,6 +847,32 @@ public class UserMcpTool implements McpToolPlugin {
 
   private Identity me() {
     return identityManager.getOrCreateUserIdentity(getCurrentUserName());
+  }
+
+  /**
+   * Refuses, in an answer limited to a space, a user some member of that
+   * space may not view: each member who is not the user is checked, stopping
+   * at the first one refused. An acting identity that cannot be read refuses
+   * the call ({@link #getScopeSpaceId()} throws).
+   */
+  private void checkEveryReaderMayView(Identity identity) throws IllegalAccessException {
+    Long scopeSpaceId = getScopeSpaceId();
+    if (scopeSpaceId != null) {
+      Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
+      if (!UserToolUtils.viewableByEveryReader(userAcl, readersSpace == null ? null : readersSpace.getMembers(), new AtomicInteger())
+                        .test(identity.getRemoteId())) {
+        throw new IllegalAccessException(PROFILE_NOT_SHAREABLE_HERE);
+      }
+    }
+  }
+
+  /**
+   * @return the space the current call is limited to, null when it isn't
+   * @throws IllegalStateException when the call's identity can't be read
+   */
+  protected Long getScopeSpaceId() {
+    ActingIdentity actingIdentity = McpToolUtils.getCurrentActingIdentity();
+    return actingIdentity == null ? null : actingIdentity.spaceScope();
   }
 
   private Identity requireIdentity(String username) {
