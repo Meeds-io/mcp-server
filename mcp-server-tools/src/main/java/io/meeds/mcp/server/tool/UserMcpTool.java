@@ -93,6 +93,13 @@ import lombok.SneakyThrows;
 public class UserMcpTool implements McpToolPlugin {
 
   /**
+   * The answer of an answer limited to a space for a profile some member of
+   * that space may not view, the PO's text (EXO-95671).
+   */
+  static final String             PROFILE_NOT_SHAREABLE_HERE =
+                                                             "I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.";
+
+  /**
    * The profile setting of a user's phones, which Social's configuration may
    * register; the phone parameter of update_my_profile writes
    * {@link Profile#DISPLAYED_PHONE}.
@@ -101,16 +108,8 @@ public class UserMcpTool implements McpToolPlugin {
 
   private static final String     USER_NOT_FOUND     = "User '%s' doesn't exist. Use search_users to find a valid username.";
 
-  /**
-   * The answer of an answer limited to a space for a profile some member of
-   * that space may not view, the PO's text (EXO-95671).
-   */
-  static final String             PROFILE_NOT_SHAREABLE_HERE =
-                                                             "I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.";
-
   /** The connections a guest's page reads at once; any other caller's reads its limit and one more. */
   private static final int        CONNECTIONS_BATCH       = 100;
-
 
   private IdentityManager         identityManager;
 
@@ -851,8 +850,9 @@ public class UserMcpTool implements McpToolPlugin {
 
   /**
    * Refuses, in an answer limited to a space, a user some member of that
-   * space may not view: each member who is not the user is checked, stopping
-   * at the first one refused. An acting identity that cannot be read refuses
+   * space may not view: a user who is a member passes with no check, and any
+   * other user is checked against each member, up to one VIEW check per
+   * member, stopping at the first one refused. An acting identity that cannot be read refuses
    * the call ({@link #getScopeSpaceId()} throws).
    */
   private void checkEveryReaderMayView(Identity identity) throws IllegalAccessException {
