@@ -36,8 +36,14 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -69,7 +75,9 @@ import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
+import io.meeds.mcp.server.tool.model.SpaceMembersPageModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
@@ -79,6 +87,7 @@ import io.meeds.social.space.constant.SpaceVisibility;
 import io.meeds.social.space.template.model.SpaceTemplate;
 import io.meeds.social.space.template.service.SpaceTemplateService;
 import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 import lombok.SneakyThrows;
 
@@ -91,6 +100,13 @@ public class SpaceMcpTool implements McpToolPlugin {
    * can't make one call read them all.
    */
   static final int                MAX_SCOPED_SUB_SPACES_LOADS = 5;
+
+  /**
+   * The note an answer limited to a space carries when its list of users left
+   * out some that a member of that space may not view.
+   */
+  static final String             NOT_ALL_READERS_NOTE        =
+                                                       "This list only includes users visible to all space members. For a complete list based on your access permissions, ask me in a private conversation.";
 
   private static final String     MSG_SPACE_DOESN_T_EXIST  = "Space with Id '%s' doesn't exist";
 
@@ -273,9 +289,12 @@ public class SpaceMcpTool implements McpToolPlugin {
   /**
    * Lists the users holding a role in a space the caller may see. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
    * they may view, the offset and the limit applying to those
-   * ({@code UserToolUtils#viewablePage}).
+   * ({@code UserToolUtils#viewablePage}). An answer limited to a space
+   * ({@link #getScopeSpaceId()}) lists only the users every member of that
+   * space may view ({@link #viewableByEveryReader}), with
+   * {@link #NOT_ALL_READERS_NOTE} when it left one out.
    */
-  public List<UserModel> listUsersOfSpaceByRole(long spaceId,
+  public SpaceUsersPageModel listUsersOfSpaceByRole(long spaceId,
                                                 SpaceRole spaceRole,
                                                 Integer offset,
                                                 Integer limit) {
@@ -299,8 +318,9 @@ public class SpaceMcpTool implements McpToolPlugin {
         yield space.getMembers();
       };
       if (ArrayUtils.isNotEmpty(usernames)) {
-        Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-        return viewablePage(Arrays.asList(usernames).iterator(),
+        AtomicBoolean leftOut = new AtomicBoolean();
+        Predicate<String> viewable = readersTest(leftOut);
+        List<UserModel> users = viewablePage(Arrays.asList(usernames).iterator(),
                             viewable,
                             getInteger(offset, DEFAULT_OFFSET),
                             clampLimit(limit, DEFAULT_LIMIT)).stream()
@@ -315,9 +335,10 @@ public class SpaceMcpTool implements McpToolPlugin {
                                            false))
                      .filter(Objects::nonNull)
                      .toList();
+        return new SpaceUsersPageModel(users, leftOut.get() ? NOT_ALL_READERS_NOTE : null);
       }
     }
-    return Collections.emptyList();
+    return new SpaceUsersPageModel(Collections.emptyList(), null);
   }
 
   public void inviteUsersToSpace(long spaceId,
@@ -633,9 +654,12 @@ public class SpaceMcpTool implements McpToolPlugin {
   /**
    * Lists the members of a space the caller may see, with their roles. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
    * they may view, the offset and the limit applying to those
-   * ({@code UserToolUtils#viewablePage}).
+   * ({@code UserToolUtils#viewablePage}). An answer limited to a space
+   * ({@link #getScopeSpaceId()}) lists only the users every member of that
+   * space may view ({@link #viewableByEveryReader}), with
+   * {@link #NOT_ALL_READERS_NOTE} when it left one out.
    */
-  public List<SpaceMemberModel> getSpaceMembers(long spaceId,
+  public SpaceMembersPageModel getSpaceMembers(long spaceId,
                                                 Integer offset,
                                                 Integer limit) throws ObjectNotFoundException, IllegalAccessException {
     String currentUsername = getCurrentUserName();
@@ -645,16 +669,18 @@ public class SpaceMcpTool implements McpToolPlugin {
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
-      return Collections.emptyList();
+      return new SpaceMembersPageModel(Collections.emptyList(), null);
     }
-    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-    return viewablePage(Arrays.asList(members).iterator(),
+    AtomicBoolean leftOut = new AtomicBoolean();
+    Predicate<String> viewable = readersTest(leftOut);
+    List<SpaceMemberModel> page = viewablePage(Arrays.asList(members).iterator(),
                         viewable,
                         getInteger(offset, DEFAULT_OFFSET),
                         clampLimit(limit, DEFAULT_LIMIT)).stream()
                  .map(u -> new SpaceMemberModel(user(u, currentUsername), getUserRoles(spaceService, space, u)))
                  .filter(m -> m.user() != null)
                  .toList();
+    return new SpaceMembersPageModel(page, leftOut.get() ? NOT_ALL_READERS_NOTE : null);
   }
 
   /**
@@ -741,6 +767,74 @@ public class SpaceMcpTool implements McpToolPlugin {
     }
     space.setEditor(currentUsername);
     spaceService.deleteSpace(space);
+  }
+
+  /**
+   * Returns the test a user listed in the answer must pass: the caller's own
+   * ({@code UserToolUtils#viewableBy}) and, for an answer limited to a space,
+   * read by every member of that space, {@link #viewableByEveryReader} too.
+   * Under a space scope, a user the caller may view but a reader may not sets
+   * {@code leftOut}: a user the caller may not view is left out as in a
+   * private conversation, which would not list them either. The
+   * readers are the members of the scope space, which the space scope gate
+   * makes the listed space as well.
+   *
+   * @param leftOut set when an answer limited to a space leaves a user out
+   * @return the test, on a username
+   */
+  private Predicate<String> readersTest(AtomicBoolean leftOut) {
+    Predicate<String> callerTest = viewableBy(userAcl, getCurrentUserAclIdentity());
+    Long scopeSpaceId = getScopeSpaceId();
+    if (scopeSpaceId == null) {
+      return callerTest;
+    }
+    Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
+    Predicate<String> everyReader = viewableByEveryReader(readersSpace == null ? null : readersSpace.getMembers());
+    return username -> {
+      if (!callerTest.test(username)) {
+        return false;
+      } else if (!everyReader.test(username)) {
+        leftOut.set(true);
+        return false;
+      } else {
+        return true;
+      }
+    };
+  }
+
+  /**
+   * Returns the test of a user every reader may view: a reader of the space
+   * is passed as is, since every member of a space may view every other one
+   * (social's user ACL plugin grants VIEW to a viewer who shares a space group
+   * with the user); any other user must be one social's user ACL plugin
+   * grants with VIEW to each reader, the readers' identities read once per
+   * answer and the test stopping at the first reader refused. A user who is
+   * not a member, only on the invited and pending lists, costs one VIEW check
+   * per reader when kept, so a page runs at most
+   * {@code (offset + limit + UserToolUtils#MAX_GUEST_REFUSED_CHECKS)} times
+   * the number of readers checks, the 1000 refused users of
+   * {@code UserToolUtils#viewablePage} bounding the scan for every caller
+   * under a scope.
+   *
+   * @param readers the usernames of the members of the space the answer is
+   *                  read in
+   * @return the test, on a username
+   */
+  Predicate<String> viewableByEveryReader(String[] readers) {
+    if (ArrayUtils.isEmpty(readers)) {
+      return username -> false;
+    }
+    Set<String> readerSet = new LinkedHashSet<>(Arrays.asList(readers));
+    Map<String, Optional<org.exoplatform.services.security.Identity>> readerIdentities = new HashMap<>();
+    return username -> username != null
+        && (readerSet.contains(username)
+            || readerSet.stream()
+                        .allMatch(reader -> readerIdentities.computeIfAbsent(reader,
+                                                                             r -> Optional.ofNullable(userAcl.getUserIdentity(r)))
+                                                            .map(identity -> userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE,
+                                                                                                         username,
+                                                                                                         identity))
+                                                            .orElse(false)));
   }
 
   private Space requireSpace(long spaceId) throws ObjectNotFoundException {
