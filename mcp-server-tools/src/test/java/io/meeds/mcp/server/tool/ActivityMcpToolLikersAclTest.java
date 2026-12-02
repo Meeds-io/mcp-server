@@ -189,6 +189,39 @@ class ActivityMcpToolLikersAclTest {
     }
   }
 
+  /**
+   * A guest's page of likers ends once it ran
+   * {@value io.meeds.mcp.server.tool.util.UserToolUtils#MAX_CHECKS_PER_PAGE}
+   * checks and says where the next page starts, which reaches the viewable
+   * liker past them. Mutants: the guard removed, which returns that liker on
+   * the first page; the next offset absent or counting listed likers.
+   */
+  @Test
+  void getActivityLikersResumesAGuestsPagePastItsChecks() throws Exception {
+    ConversationState.setCurrent(new ConversationState(guest));
+    int count = io.meeds.mcp.server.tool.util.UserToolUtils.MAX_CHECKS_PER_PAGE + 1;
+    String[] ids = new String[count];
+    for (int i = 0; i < count; i++) {
+      ids[i] = String.valueOf(1000 + i);
+      likerIdentity("liker" + i, 1000L + i);
+    }
+    when(activity.getLikeIdentityIds()).thenReturn(ids);
+    String late = "liker" + (count - 1);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, late, guest)).thenReturn(true);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10);
+      assertTrue(first.users().isEmpty());
+      assertEquals(count - 1, first.nextOffset());
+      assertTrue(first.hasMore());
+      UsersPageModel<UserModel> next = activityMcpTool.getActivityLikers(ACTIVITY_ID, first.nextOffset(), 10);
+      assertEquals(List.of(late), usernames(next));
+      assertNull(next.nextOffset());
+    }
+  }
+
   private org.exoplatform.social.core.identity.model.Identity likerIdentity(String username, long id) {
     org.exoplatform.social.core.identity.model.Identity identity =
                                                                   new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
