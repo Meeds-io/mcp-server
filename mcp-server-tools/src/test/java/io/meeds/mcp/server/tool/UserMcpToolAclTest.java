@@ -65,6 +65,7 @@ import org.exoplatform.social.core.space.SpaceUtils;
 
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -414,6 +415,7 @@ class UserMcpToolAclTest {
       suggestions.put(identity, 1);
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
     }
+    when(relationshipManager.getSuggestions(me, 0, 0, 10 + UserToolUtils.MAX_GUEST_REFUSED_CHECKS)).thenReturn(suggestions);
     when(relationshipManager.getSuggestions(me, 0, 0, 10)).thenReturn(suggestions);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
 
@@ -422,6 +424,54 @@ class UserMcpToolAclTest {
     ConversationState.setCurrent(new ConversationState(internalViewer()));
     when(identityManager.getOrCreateUserIdentity("internal")).thenReturn(me);
     assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listConnectionSuggestions(10)));
+  }
+
+  /**
+   * A guest whose first {@code limit} suggestions are users they may not view
+   * still gets the viewable suggestions that follow, up to {@code limit}:
+   * their suggestions are read further than the limit, then filtered. An
+   * internal viewer's are read to the limit only. Mutants: the suggestions
+   * read to the limit for a guest, which returns nothing; the page not
+   * limited, which returns both viewable ones.
+   */
+  @Test
+  void listConnectionSuggestionsReadsAGuestsSuggestionsPastTheLimit() {
+    Identity me = userIdentity(VIEWER);
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    Map<Identity, Integer> suggestions = new LinkedHashMap<>();
+    for (String username : List.of("zoe", "usere", "userc", "userd")) {
+      Identity identity = userIdentity(username);
+      suggestions.put(identity, 1);
+      when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
+    }
+    when(relationshipManager.getSuggestions(me, 0, 0, 2 + UserToolUtils.MAX_GUEST_REFUSED_CHECKS)).thenReturn(suggestions);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
+
+    assertEquals(List.of("userc"), usernames(userMcpTool.listConnectionSuggestions(2)));
+
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userd", viewerAclIdentity)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "usere", viewerAclIdentity)).thenReturn(true);
+    assertEquals(List.of("usere", "userc"), usernames(userMcpTool.listConnectionSuggestions(2)));
+  }
+
+  /**
+   * A guest's page of online users stops once
+   * {@value UserToolUtils#MAX_GUEST_REFUSED_CHECKS} users they may not view
+   * were met, and checks none past it. Mutant: no guard, which returns the
+   * late viewable user.
+   */
+  @Test
+  void listOnlineUsersStopsAGuestsPageAfterItsRefusedChecks() {
+    List<UserStateModel> online = new java.util.ArrayList<>();
+    for (int i = 0; i < UserToolUtils.MAX_GUEST_REFUSED_CHECKS; i++) {
+      online.add(new UserStateModel("user" + i, 0L, "available"));
+    }
+    online.add(new UserStateModel("late", 0L, "available"));
+    when(userStateService.online()).thenReturn(online);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity)).thenReturn(true);
+
+    assertTrue(userMcpTool.listOnlineUsers(0, 10).isEmpty());
+    verify(userAcl, never()).hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity);
   }
 
   /**
@@ -471,11 +521,13 @@ class UserMcpToolAclTest {
   }
 
   /**
-   * A guest's page reads at most 1000 connections: a viewable 1001st one is
-   * not reached. Mutant: the ceiling removed, which returns it.
+   * A guest's page of connections stops once
+   * {@value UserToolUtils#MAX_GUEST_REFUSED_CHECKS} connections they may not
+   * view were met: a viewable connection after them is not reached. Mutant:
+   * the guard removed, which returns it.
    */
   @Test
-  void listUserConnectionsStopsAGuestsPageAfterItsMaximumRead() throws Exception {
+  void listUserConnectionsStopsAGuestsPageAfterItsRefusedChecks() throws Exception {
     Identity userb = userIdentity("userb");
     when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
@@ -488,6 +540,49 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user1000", viewerAclIdentity)).thenReturn(true);
 
     assertTrue(userMcpTool.listUserConnections("userb", 0, 10).isEmpty());
+  }
+
+  /**
+   * A guest who may view every connection reaches, by the offset, a
+   * connection past the first 1000, and a page holds no more than its limit
+   * even when one batch holds more viewable connections. Mutants: a guard
+   * on the connections read, which returns nothing at offset 1050; the page
+   * not limited within a batch, which returns two at limit 1.
+   */
+  @Test
+  void listUserConnectionsReachesAGuestEveryConnectionTheyMayView() throws Exception {
+    Identity userb = userIdentity("userb");
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userb", viewerAclIdentity)).thenReturn(true);
+    Identity[] connections = new Identity[1100];
+    for (int i = 0; i < connections.length; i++) {
+      connections[i] = userIdentity("user" + i);
+    }
+    ListAccess<Identity> listAccess = listAccess(connections);
+    when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
+    when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), same(viewerAclIdentity))).thenReturn(true);
+
+    assertEquals(List.of("user1050", "user1051"), usernames(userMcpTool.listUserConnections("userb", 1050, 2)));
+    assertEquals(List.of("user0"), usernames(userMcpTool.listUserConnections("userb", 0, 1)));
+  }
+
+  /**
+   * A guest's relationship lets them reach only an enabled user: a disabled
+   * user they have a request from gets the answer of an unknown user.
+   * Mutant: the enabled test removed, which answers PENDING.
+   */
+  @Test
+  void getConnectionStatusAnswersAGuestAboutADisabledRelatedUserAsAboutARefusedOne() {
+    Identity me = userIdentity(VIEWER);
+    Identity zoe = userIdentity("zoe");
+    zoe.setEnable(false);
+    when(identityManager.getOrCreateUserIdentity(VIEWER)).thenReturn(me);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(relationshipManager.get(me, zoe)).thenReturn(new Relationship(zoe, me, Relationship.Type.PENDING));
+    when(relationshipManager.getStatus(me, zoe)).thenReturn(Relationship.Type.PENDING);
+
+    assertEquals(DENIED.formatted("zoe"),
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.getConnectionStatus("zoe")).getMessage());
   }
 
   @Test

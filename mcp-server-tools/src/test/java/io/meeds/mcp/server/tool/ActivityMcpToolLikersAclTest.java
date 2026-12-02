@@ -150,6 +150,45 @@ class ActivityMcpToolLikersAclTest {
     verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(Identity.class));
   }
 
+  /**
+   * For every caller, the offset and the limit count only the likers the page
+   * can list. A deleted user keeps an identity, marked deleted and disabled,
+   * as social stores it; a disabled one keeps it enabled false. Of a deleted
+   * liker, a disabled one, an unreadable id, then zoe and userc, offset 1 gives
+   * userc and limit 1 gives zoe. Mutants: the deleted or the disabled test
+   * removed, or the offset applied to the liker ids, which shift or empty the
+   * page.
+   */
+  @Test
+  void getActivityLikersCountsOnlyTheLikersThePageCanList() throws Exception {
+    ConversationState.setCurrent(new ConversationState(new Identity("internal",
+                                                                    List.of(new MembershipEntry("/platform/users", "member")))));
+    org.exoplatform.social.core.identity.model.Identity deleted = likerIdentity("deleted", 97);
+    deleted.setDeleted(true);
+    org.exoplatform.social.core.identity.model.Identity disabled = likerIdentity("disabled", 98);
+    disabled.setEnable(false);
+    when(activity.getLikeIdentityIds()).thenReturn(new String[] { "97", "98", "99", "1", "2" });
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      assertEquals(List.of("userc"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 1, 10)));
+      assertEquals(List.of("zoe"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 1)));
+    }
+  }
+
+  private org.exoplatform.social.core.identity.model.Identity likerIdentity(String username, long id) {
+    org.exoplatform.social.core.identity.model.Identity identity =
+                                                                  new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                          username);
+    identity.setId(String.valueOf(id));
+    identity.setEnable(true);
+    identity.setProfile(new Profile(identity));
+    when(identityManager.getIdentity(Long.valueOf(id))).thenReturn(identity);
+    when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
+    return identity;
+  }
+
   private List<String> usernames(List<UserModel> users) {
     return users.stream().map(UserModel::getUsername).toList();
   }
