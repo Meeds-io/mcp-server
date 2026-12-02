@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -65,6 +66,7 @@ import org.exoplatform.social.core.space.SpaceUtils;
 
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
@@ -335,6 +337,9 @@ class UserMcpToolAclTest {
 
     assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
     verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
+    // An internal viewer's page reads its limit and one more, in one load
+    verify(connections).load(0, 11);
+    verify(connections, never()).load(0, 100);
   }
 
   @Test
@@ -415,7 +420,7 @@ class UserMcpToolAclTest {
       suggestions.put(identity, 1);
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
     }
-    when(relationshipManager.getSuggestions(me, 0, 0, 10 + UserToolUtils.MAX_GUEST_REFUSED_CHECKS)).thenReturn(suggestions);
+    when(relationshipManager.getSuggestions(me, 0, 0, 10 + UserToolUtils.MAX_CHECKS_PER_PAGE)).thenReturn(suggestions);
     when(relationshipManager.getSuggestions(me, 0, 0, 10)).thenReturn(suggestions);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
 
@@ -424,13 +429,18 @@ class UserMcpToolAclTest {
     ConversationState.setCurrent(new ConversationState(internalViewer()));
     when(identityManager.getOrCreateUserIdentity("internal")).thenReturn(me);
     assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listConnectionSuggestions(10)));
+    // Only the guest's suggestions are read past the limit
+    verify(relationshipManager, times(1)).getSuggestions(me, 0, 0, 10 + UserToolUtils.MAX_CHECKS_PER_PAGE);
+    verify(relationshipManager, times(1)).getSuggestions(me, 0, 0, 10);
   }
 
   /**
    * A guest whose first {@code limit} suggestions are users they may not view
    * still gets the viewable suggestions that follow, up to {@code limit}:
    * their suggestions are read further than the limit, then filtered. An
-   * internal viewer's are read to the limit only. Mutants: the suggestions
+   * internal viewer's are read to the limit only, which
+   * {@link #listConnectionSuggestionsGivesAGuestOnlyTheUsersTheyMayView}
+   * verifies. Mutants: the suggestions
    * read to the limit for a guest, which returns nothing; the page not
    * limited, which returns both viewable ones.
    */
@@ -444,7 +454,7 @@ class UserMcpToolAclTest {
       suggestions.put(identity, 1);
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
     }
-    when(relationshipManager.getSuggestions(me, 0, 0, 2 + UserToolUtils.MAX_GUEST_REFUSED_CHECKS)).thenReturn(suggestions);
+    when(relationshipManager.getSuggestions(me, 0, 0, 2 + UserToolUtils.MAX_CHECKS_PER_PAGE)).thenReturn(suggestions);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
 
     assertEquals(List.of("userc"), usernames(userMcpTool.listConnectionSuggestions(2)));
@@ -455,29 +465,38 @@ class UserMcpToolAclTest {
   }
 
   /**
-   * A guest's page of online users stops once
-   * {@value UserToolUtils#MAX_GUEST_REFUSED_CHECKS} users they may not view
-   * were met, and checks none past it. Mutant: no guard, which returns the
-   * late viewable user.
+   * A guest's page of online users stops once it ran
+   * {@value UserToolUtils#MAX_CHECKS_PER_PAGE} checks, checks no user past
+   * them, and says where the next page starts, which reaches the late
+   * viewable user. Mutants: no guard, which returns the late user on the
+   * first page; the next offset absent or counting listed users.
    */
   @Test
   void listOnlineUsersStopsAGuestsPageAfterItsRefusedChecks() {
     List<UserStateModel> online = new java.util.ArrayList<>();
-    for (int i = 0; i < UserToolUtils.MAX_GUEST_REFUSED_CHECKS; i++) {
+    for (int i = 0; i < UserToolUtils.MAX_CHECKS_PER_PAGE; i++) {
       online.add(new UserStateModel("user" + i, 0L, "available"));
     }
     online.add(new UserStateModel("late", 0L, "available"));
     when(userStateService.online()).thenReturn(online);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity)).thenReturn(true);
 
-    assertTrue(userMcpTool.listOnlineUsers(0, 10).isEmpty());
+    UsersPageModel<OnlineStatusModel> first = userMcpTool.listOnlineUsers(0, 10);
+    assertTrue(first.users().isEmpty());
+    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, first.nextOffset());
+    assertTrue(first.hasMore());
     verify(userAcl, never()).hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity);
+
+    UsersPageModel<OnlineStatusModel> next = userMcpTool.listOnlineUsers(first.nextOffset(), 10);
+    assertEquals(List.of("late"), next.users().stream().map(OnlineStatusModel::username).toList());
+    assertNull(next.nextOffset());
   }
 
   /**
    * A guest gets the presence of the online users they may view only, and the
-   * offset counts those users: here it skips userc, the first one viewable,
-   * never zoe. An internal viewer gets every online user.
+   * offset is a position in the list of online users: offset 2 starts at
+   * userd. An internal viewer gets every online user. Mutant: the offset
+   * counting viewable users, which gives nothing at offset 2.
    */
   @Test
   void listOnlineUsersGivesAGuestOnlyTheUsersTheyMayView() {
@@ -487,20 +506,20 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userd", viewerAclIdentity)).thenReturn(true);
 
-    assertEquals(List.of("userc", "userd"), userMcpTool.listOnlineUsers(0, 10).stream().map(OnlineStatusModel::username).toList());
-    assertEquals(List.of("userd"), userMcpTool.listOnlineUsers(1, 10).stream().map(OnlineStatusModel::username).toList());
+    assertEquals(List.of("userc", "userd"), userMcpTool.listOnlineUsers(0, 10).users().stream().map(OnlineStatusModel::username).toList());
+    assertEquals(List.of("userd"), userMcpTool.listOnlineUsers(2, 10).users().stream().map(OnlineStatusModel::username).toList());
 
     ConversationState.setCurrent(new ConversationState(internalViewer()));
     assertEquals(List.of("zoe", "userc", "userd"),
-                 userMcpTool.listOnlineUsers(0, 10).stream().map(OnlineStatusModel::username).toList());
+                 userMcpTool.listOnlineUsers(0, 10).users().stream().map(OnlineStatusModel::username).toList());
   }
 
   /**
    * A guest's page of connections is read by batches until it is full, and its
-   * offset counts the connections the guest may view: of 150 connections, only
-   * the 121st and the 141st are viewable, so offset 1 gives the 141st alone.
-   * Mutants: a single batch, which returns nothing; the offset counting every
-   * connection, which returns both.
+   * offset is a position in the list of connections: of 150 connections, only
+   * the 121st and the 141st are viewable, so offset 121 gives the 141st alone.
+   * Mutants: a single batch, which returns nothing; the offset counting
+   * viewable connections, which returns nothing at offset 121.
    */
   @Test
   void listUserConnectionsReadsAGuestsPageAcrossBatchesWithAnOffsetAmongViewableUsers() throws Exception {
@@ -517,14 +536,14 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user140", viewerAclIdentity)).thenReturn(true);
 
     assertEquals(List.of("user120", "user140"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
-    assertEquals(List.of("user140"), usernames(userMcpTool.listUserConnections("userb", 1, 10)));
+    assertEquals(List.of("user140"), usernames(userMcpTool.listUserConnections("userb", 121, 10)));
   }
 
   /**
-   * A guest's page of connections stops once
-   * {@value UserToolUtils#MAX_GUEST_REFUSED_CHECKS} connections they may not
-   * view were met: a viewable connection after them is not reached. Mutant:
-   * the guard removed, which returns it.
+   * A guest's page of connections stops once it ran
+   * {@value UserToolUtils#MAX_CHECKS_PER_PAGE} checks and says where the next
+   * page starts, which reaches the viewable connection after them. Mutants:
+   * the guard removed, which returns it on the first page; no next offset.
    */
   @Test
   void listUserConnectionsStopsAGuestsPageAfterItsRefusedChecks() throws Exception {
@@ -539,7 +558,10 @@ class UserMcpToolAclTest {
     when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user1000", viewerAclIdentity)).thenReturn(true);
 
-    assertTrue(userMcpTool.listUserConnections("userb", 0, 10).isEmpty());
+    UsersPageModel<UserModel> first = userMcpTool.listUserConnections("userb", 0, 10);
+    assertTrue(first.users().isEmpty());
+    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, first.nextOffset());
+    assertEquals(List.of("user1000"), usernames(userMcpTool.listUserConnections("userb", first.nextOffset(), 1)));
   }
 
   /**
@@ -665,6 +687,10 @@ class UserMcpToolAclTest {
 
   private List<String> usernames(List<UserModel> users) {
     return users.stream().map(UserModel::getUsername).toList();
+  }
+
+  private List<String> usernames(UsersPageModel<UserModel> page) {
+    return usernames(page.users());
   }
 
   @SuppressWarnings("unchecked")
