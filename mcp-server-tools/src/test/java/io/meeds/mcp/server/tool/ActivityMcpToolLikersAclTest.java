@@ -19,6 +19,9 @@
 package io.meeds.mcp.server.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,6 +56,7 @@ import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.space.SpaceUtils;
 
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -122,8 +126,9 @@ class ActivityMcpToolLikersAclTest {
 
   /**
    * A guest gets only the likers they may view, the offset counting those:
-   * offset 1 skips userc, never zoe. Mutants: the filter removed, which lists
-   * zoe; the filter after the skip, which gives userc for offset 1.
+   * the offset is a position in the list of likers, so offset 2 starts at
+   * userd. Mutants: the filter removed, which lists zoe; the offset counting
+   * viewable likers, which gives nothing at offset 2.
    */
   @Test
   void getActivityLikersGivesAGuestOnlyTheLikersTheyMayView() throws Exception {
@@ -133,7 +138,7 @@ class ActivityMcpToolLikersAclTest {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       assertEquals(List.of("userc", "userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10)));
-      assertEquals(List.of("userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 1, 10)));
+      assertEquals(List.of("userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 2, 10)));
     }
   }
 
@@ -151,13 +156,14 @@ class ActivityMcpToolLikersAclTest {
   }
 
   /**
-   * For every caller, the offset and the limit count only the likers the page
-   * can list. A deleted user keeps an identity, marked deleted and disabled,
-   * as social stores it; a disabled one keeps it enabled false. Of a deleted
-   * liker, a disabled one, an unreadable id, then zoe and userc, offset 1 gives
-   * userc and limit 1 gives zoe. Mutants: the deleted or the disabled test
-   * removed, or the offset applied to the liker ids, which shift or empty the
-   * page.
+   * For every caller, the limit counts only the likers the page lists, and the
+   * page says where the next one starts. A deleted user keeps an identity,
+   * marked deleted and disabled, as social stores it; a disabled one keeps it
+   * enabled false. Of a deleted liker, a disabled one, an unreadable id, then
+   * zoe and userc, limit 1 gives zoe and the position of userc, where the next
+   * page gives userc and ends. Mutants: the deleted or the disabled test
+   * removed, which lists that liker first; the next offset counting listed
+   * likers, which gives 1.
    */
   @Test
   void getActivityLikersCountsOnlyTheLikersThePageCanList() throws Exception {
@@ -172,8 +178,14 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      assertEquals(List.of("userc"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 1, 10)));
-      assertEquals(List.of("zoe"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 1)));
+      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 1);
+      assertEquals(List.of("zoe"), usernames(first));
+      assertEquals(4, first.nextOffset());
+      assertTrue(first.hasMore());
+      UsersPageModel<UserModel> next = activityMcpTool.getActivityLikers(ACTIVITY_ID, first.nextOffset(), 1);
+      assertEquals(List.of("userc"), usernames(next));
+      assertNull(next.nextOffset());
+      assertFalse(next.hasMore());
     }
   }
 
@@ -189,8 +201,8 @@ class ActivityMcpToolLikersAclTest {
     return identity;
   }
 
-  private List<String> usernames(List<UserModel> users) {
-    return users.stream().map(UserModel::getUsername).toList();
+  private List<String> usernames(UsersPageModel<UserModel> page) {
+    return page.users().stream().map(UserModel::getUsername).toList();
   }
 
 }
