@@ -89,6 +89,8 @@ class UserMcpToolAclTest {
 
   private static final String                         VIEWER                 = "guest";
 
+  private static final long                           SPACE_ID               = 7L;
+
   private static final String                         DENIED                 =
                                                              "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
 
@@ -106,7 +108,6 @@ class UserMcpToolAclTest {
 
   private final Space                                 space                  = new Space();
 
-  private static final long                           SPACE_ID               = 7L;
 
   private final org.exoplatform.services.security.Identity viewerAclIdentity =
                                                                              new org.exoplatform.services.security.Identity(VIEWER,
@@ -749,6 +750,33 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
     scope[0] = null;
     assertEquals("zoe", tool.getUserByUsername("zoe").getUsername());
+  }
+
+  /**
+   * A guest asker in an answer limited to a space: a user the guest may not
+   * view gets the guest's one answer, never the space's text, which would
+   * tell that the account exists; a user the guest may view but a member may
+   * not gets the space's text. Mutant: the readers' test run before the
+   * guest's, which gives zoe the space's text.
+   */
+  @Test
+  void getUserByUsernameInAnAnswerReadInASpaceChecksAGuestAskerFirst() {
+    Long[] scope = { SPACE_ID };
+    UserMcpTool tool = scopedTool(scope);
+    Identity zoe = userIdentity("zoe");
+    Identity userc = userIdentity("userc");
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    when(identityManager.getOrCreateUserIdentity("userc")).thenReturn(userc);
+    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", gina)).thenReturn(false);
+    space.setMembers(new String[] { VIEWER, "gina" });
+
+    assertEquals(DENIED.formatted("zoe"),
+                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
+    assertEquals(UserMcpTool.PROFILE_NOT_SHAREABLE_HERE,
+                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("userc")).getMessage());
   }
 
   /**

@@ -232,16 +232,14 @@ public class UserToolUtils {
 
   /**
    * Returns the test of a user every reader may view: a reader of the space
-   * is passed as is, since every member of a space may view every other one
-   * (social's user ACL plugin grants VIEW to a viewer who shares a space group
-   * with the user); any other user must be one social's user ACL plugin
-   * grants with VIEW to each reader, the readers' identities read once per
-   * answer and the test stopping at the first reader refused. A user who is
-   * not a member, only on the invited and pending lists, costs one VIEW check
-   * per reader when kept, each counted in {@code checks}: a page ends once it
-   * ran {@link #MAX_CHECKS_PER_PAGE} checks, the user being
-   * decided always decided, so it runs at most that many checks plus the
-   * number of readers.
+   * is passed as is, with no check, since every member of a space may view
+   * every other one (social's user ACL plugin grants VIEW to a viewer who
+   * shares a space group with the user); any other user must be one social's
+   * user ACL plugin grants with VIEW to each reader, the readers' identities
+   * read once per test and the test stopping at the first reader refused. Such
+   * a user costs up to one VIEW check per reader, each counted in
+   * {@code checks}: a page of users bounds them ({@link #viewablePage}), a
+   * single user's test does not.
    *
    * @param userAcl the portal ACL service
    * @param readers the usernames of the members of the space the answer is
@@ -268,6 +266,7 @@ public class UserToolUtils {
                                                             })
                                                             .orElse(false)));
   }
+
   public static List<Identity> getUserIdentities(IdentityManager identityManager, List<String> usersToInvite) {
     if (CollectionUtils.isEmpty(usersToInvite)) {
       return Collections.emptyList();
