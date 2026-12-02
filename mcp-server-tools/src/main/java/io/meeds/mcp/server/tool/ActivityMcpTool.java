@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -85,6 +86,8 @@ import io.meeds.mcp.server.tool.model.ActivityModel;
 import io.meeds.mcp.server.tool.model.ActivitySummaryModel;
 import io.meeds.mcp.server.tool.model.AttachmentModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.UsersPageModel;
+import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.mcp.server.tool.util.ActivityToolUtils;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
@@ -1392,12 +1395,12 @@ public class ActivityMcpTool implements McpToolPlugin {
   /**
    * Lists the users who liked an activity the caller may view. A guest caller
    * ({@code UserToolUtils#viewableBy}) gets only the likers they may view, the
-   * offset and the limit applying to those ({@code UserToolUtils#viewablePage});
-   * for every caller, a liker who was deleted or disabled, or whose identity
-   * cannot be read, is left out before the offset and the limit, which count
-   * only the likers the page can list.
+   * offset being a position in the list of likers and the page saying where
+   * the next one starts ({@code UserToolUtils#viewablePage}); for every
+   * caller, a liker who was deleted or disabled, or whose identity cannot be
+   * read, is left out, and the limit counts only the likers the page lists.
    */
-  public List<UserModel> getActivityLikers(long activityId,
+  public UsersPageModel<UserModel> getActivityLikers(long activityId,
                                            Integer offset,
                                            Integer limit) throws IllegalAccessException, ObjectNotFoundException {
     org.exoplatform.services.security.Identity currentUserIdentity = getCurrentUserAclIdentity();
@@ -1410,18 +1413,23 @@ public class ActivityMcpTool implements McpToolPlugin {
 
     String[] likerIdentityIds = activity.getLikeIdentityIds();
     if (ArrayUtils.isEmpty(likerIdentityIds)) {
-      return Collections.emptyList();
+      return new UsersPageModel<>(Collections.emptyList(), null, false);
     } else {
       String currentUsername = currentUserIdentity.getUserId();
-      Predicate<String> viewable = UserToolUtils.viewableBy(userAcl, currentUserIdentity);
-      return UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
-                                              .map(Long::parseLong)
-                                              .map(identityManager::getIdentity)
-                                              .iterator(),
-                                        identity -> identity.isDeleted() || !identity.isEnable() ? null : identity.getRemoteId(),
-                                        viewable,
-                                        getInteger(offset, DEFAULT_OFFSET),
-                                        clampLimit(limit, DEFAULT_LIMIT))
+      int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
+      AtomicInteger checks = new AtomicInteger();
+      ViewablePage<Identity> page = UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
+                                                                     .skip(pageOffset)
+                                                                     .map(Long::parseLong)
+                                                                     .map(identityManager::getIdentity)
+                                                                     .iterator(),
+                                                               pageOffset,
+                                                               identity -> identity.isDeleted() || !identity.isEnable() ? null
+                                                                                                                        : identity.getRemoteId(),
+                                                               UserToolUtils.viewableBy(userAcl, currentUserIdentity, checks),
+                                                               checks,
+                                                               clampLimit(limit, DEFAULT_LIMIT));
+      List<UserModel> likers = page.items()
                           .stream()
                           .map(Identity::getRemoteId)
                           .map(u -> UserToolUtils.toUserModel(identityManager,
@@ -1435,6 +1443,7 @@ public class ActivityMcpTool implements McpToolPlugin {
                                                        false))
                    .filter(Objects::nonNull)
                    .toList();
+      return new UsersPageModel<>(likers, page.nextOffset(), page.nextOffset() != null);
     }
   }
 

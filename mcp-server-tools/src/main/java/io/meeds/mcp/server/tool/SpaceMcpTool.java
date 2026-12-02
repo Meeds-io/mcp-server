@@ -44,6 +44,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -80,6 +82,7 @@ import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.space.constant.SpaceRegistration;
@@ -288,8 +291,9 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   /**
    * Lists the users holding a role in a space the caller may see. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
-   * they may view, the offset and the limit applying to those
-   * ({@code UserToolUtils#viewablePage}). An answer limited to a space
+   * they may view; the offset is a position in the space's list, and the page
+   * says where the next one starts ({@code UserToolUtils#viewablePage}). An
+   * answer limited to a space
    * ({@link #getScopeSpaceId()}) lists only the users every member of that
    * space may view ({@link #viewableByEveryReader}), with
    * {@link #NOT_ALL_READERS_NOTE} when it left one out.
@@ -319,11 +323,9 @@ public class SpaceMcpTool implements McpToolPlugin {
       };
       if (ArrayUtils.isNotEmpty(usernames)) {
         AtomicBoolean leftOut = new AtomicBoolean();
-        Predicate<String> viewable = readersTest(leftOut);
-        List<UserModel> users = viewablePage(Arrays.asList(usernames).iterator(),
-                            viewable,
-                            getInteger(offset, DEFAULT_OFFSET),
-                            clampLimit(limit, DEFAULT_LIMIT)).stream()
+        AtomicInteger checks = new AtomicInteger();
+        ViewablePage<String> page = pageOf(usernames, offset, limit, readersTest(leftOut, checks), checks);
+        List<UserModel> users = page.items().stream()
                      .map(u -> toUserModel(identityManager,
                                            profilePropertyService,
                                            userAcl,
@@ -335,10 +337,10 @@ public class SpaceMcpTool implements McpToolPlugin {
                                            false))
                      .filter(Objects::nonNull)
                      .toList();
-        return new SpaceUsersPageModel(users, leftOut.get() ? NOT_ALL_READERS_NOTE : null);
+        return new SpaceUsersPageModel(users, page.nextOffset(), leftOut.get() ? NOT_ALL_READERS_NOTE : null);
       }
     }
-    return new SpaceUsersPageModel(Collections.emptyList(), null);
+    return new SpaceUsersPageModel(Collections.emptyList(), null, null);
   }
 
   public void inviteUsersToSpace(long spaceId,
@@ -653,8 +655,9 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   /**
    * Lists the members of a space the caller may see, with their roles. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
-   * they may view, the offset and the limit applying to those
-   * ({@code UserToolUtils#viewablePage}). An answer limited to a space
+   * they may view; the offset is a position in the space's list, and the page
+   * says where the next one starts ({@code UserToolUtils#viewablePage}). An
+   * answer limited to a space
    * ({@link #getScopeSpaceId()}) lists only the users every member of that
    * space may view ({@link #viewableByEveryReader}), with
    * {@link #NOT_ALL_READERS_NOTE} when it left one out.
@@ -669,18 +672,17 @@ public class SpaceMcpTool implements McpToolPlugin {
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
-      return new SpaceMembersPageModel(Collections.emptyList(), null);
+      return new SpaceMembersPageModel(Collections.emptyList(), null, null);
     }
     AtomicBoolean leftOut = new AtomicBoolean();
-    Predicate<String> viewable = readersTest(leftOut);
-    List<SpaceMemberModel> page = viewablePage(Arrays.asList(members).iterator(),
-                        viewable,
-                        getInteger(offset, DEFAULT_OFFSET),
-                        clampLimit(limit, DEFAULT_LIMIT)).stream()
+    AtomicInteger checks = new AtomicInteger();
+    ViewablePage<String> page = pageOf(members, offset, limit, readersTest(leftOut, checks), checks);
+    List<SpaceMemberModel> spaceMembers = page.items()
+                 .stream()
                  .map(u -> new SpaceMemberModel(user(u, currentUsername), getUserRoles(spaceService, space, u)))
                  .filter(m -> m.user() != null)
                  .toList();
-    return new SpaceMembersPageModel(page, leftOut.get() ? NOT_ALL_READERS_NOTE : null);
+    return new SpaceMembersPageModel(spaceMembers, page.nextOffset(), leftOut.get() ? NOT_ALL_READERS_NOTE : null);
   }
 
   /**
@@ -770,6 +772,24 @@ public class SpaceMcpTool implements McpToolPlugin {
   }
 
   /**
+   * Returns a page of a space's list of usernames, from the position the
+   * offset gives in that list ({@code UserToolUtils#viewablePage}).
+   */
+  private ViewablePage<String> pageOf(String[] usernames,
+                                      Integer offset,
+                                      Integer limit,
+                                      Predicate<String> viewable,
+                                      AtomicInteger checks) {
+    int pageOffset = Math.min(Math.max(0, getInteger(offset, DEFAULT_OFFSET)), usernames.length);
+    return viewablePage(Arrays.asList(usernames).subList(pageOffset, usernames.length).iterator(),
+                        pageOffset,
+                        Function.identity(),
+                        viewable,
+                        checks,
+                        clampLimit(limit, DEFAULT_LIMIT));
+  }
+
+  /**
    * Returns the test a user listed in the answer must pass: the caller's own
    * ({@code UserToolUtils#viewableBy}) and, for an answer limited to a space,
    * read by every member of that space, {@link #viewableByEveryReader} too.
@@ -777,19 +797,22 @@ public class SpaceMcpTool implements McpToolPlugin {
    * {@code leftOut}: a user the caller may not view is left out as in a
    * private conversation, which would not list them either. The
    * readers are the members of the scope space, which the space scope gate
-   * makes the listed space as well.
+   * makes the listed space as well. An acting identity that cannot be read
+   * refuses the call ({@link #getScopeSpaceId()} throws), never reads as no
+   * scope.
    *
    * @param leftOut set when an answer limited to a space leaves a user out
+   * @param checks  the count of the checks the page runs
    * @return the test, on a username
    */
-  private Predicate<String> readersTest(AtomicBoolean leftOut) {
-    Predicate<String> callerTest = viewableBy(userAcl, getCurrentUserAclIdentity());
+  private Predicate<String> readersTest(AtomicBoolean leftOut, AtomicInteger checks) {
+    Predicate<String> callerTest = viewableBy(userAcl, getCurrentUserAclIdentity(), checks);
     Long scopeSpaceId = getScopeSpaceId();
     if (scopeSpaceId == null) {
       return callerTest;
     }
     Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
-    Predicate<String> everyReader = viewableByEveryReader(readersSpace == null ? null : readersSpace.getMembers());
+    Predicate<String> everyReader = viewableByEveryReader(readersSpace == null ? null : readersSpace.getMembers(), checks);
     return username -> {
       if (!callerTest.test(username)) {
         return false;
@@ -810,17 +833,17 @@ public class SpaceMcpTool implements McpToolPlugin {
    * grants with VIEW to each reader, the readers' identities read once per
    * answer and the test stopping at the first reader refused. A user who is
    * not a member, only on the invited and pending lists, costs one VIEW check
-   * per reader when kept, so a page runs at most
-   * {@code (offset + limit + UserToolUtils#MAX_GUEST_REFUSED_CHECKS)} times
-   * the number of readers checks, the 1000 refused users of
-   * {@code UserToolUtils#viewablePage} bounding the scan for every caller
-   * under a scope.
+   * per reader when kept, each counted in {@code checks}: a page ends once it
+   * ran {@code UserToolUtils#MAX_CHECKS_PER_PAGE} checks, the user being
+   * decided always decided, so it runs at most that many checks plus the
+   * number of readers.
    *
    * @param readers the usernames of the members of the space the answer is
    *                  read in
+   * @param checks  the count of the checks the page ran
    * @return the test, on a username
    */
-  Predicate<String> viewableByEveryReader(String[] readers) {
+  Predicate<String> viewableByEveryReader(String[] readers, AtomicInteger checks) {
     if (ArrayUtils.isEmpty(readers)) {
       return username -> false;
     }
@@ -831,9 +854,12 @@ public class SpaceMcpTool implements McpToolPlugin {
             || readerSet.stream()
                         .allMatch(reader -> readerIdentities.computeIfAbsent(reader,
                                                                              r -> Optional.ofNullable(userAcl.getUserIdentity(r)))
-                                                            .map(identity -> userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE,
-                                                                                                         username,
-                                                                                                         identity))
+                                                            .map(identity -> {
+                                                              checks.incrementAndGet();
+                                                              return userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE,
+                                                                                                 username,
+                                                                                                 identity);
+                                                            })
                                                             .orElse(false)));
   }
 

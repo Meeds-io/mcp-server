@@ -491,7 +491,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
 
     activityMcpTool.likeTheActivity(activity.id());
 
-    List<UserModel> likers = activityMcpTool.getActivityLikers(activity.id(), 0, 10);
+    List<UserModel> likers = activityMcpTool.getActivityLikers(activity.id(), 0, 10).users();
 
     assertNotNull(likers);
     assertFalse(likers.isEmpty());

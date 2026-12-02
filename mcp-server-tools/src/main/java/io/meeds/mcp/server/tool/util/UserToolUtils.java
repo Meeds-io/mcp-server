@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -45,16 +46,17 @@ import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
 public class UserToolUtils {
 
   /**
-   * The most users a guest may not view that one page of users meets before
-   * it ends short, holding the viewable users found so far.
+   * The most VIEW checks one page of users runs: past them, the page ends
+   * with the users found so far and the position the next page resumes at.
    */
-  public static final int                  MAX_GUEST_REFUSED_CHECKS     = 1000;
+  public static final int                  MAX_CHECKS_PER_PAGE          = 1000;
 
   /** The one answer a guest gets for a user that does not exist, is disabled or is refused. */
   public static final String               USER_ACCESS_DENIED           =
@@ -150,73 +152,76 @@ public class UserToolUtils {
    * Returns the test a username listed to the caller must pass: for a guest
    * caller ({@link UserAclPlugin#isGuest}), the user must be one social's user
    * ACL plugin grants them with VIEW, as the profile page decides it; for any
-   * other caller, every user passes.
+   * other caller, every user passes. Each VIEW check the test runs is counted
+   * in {@code checks}: none for a caller who is not a guest.
    *
    * @param userAcl the portal ACL service
    * @param viewer  the caller's security identity
+   * @param checks  the count of the checks a page ran
    * @return the test, on a username
    */
-  public static Predicate<String> viewableBy(UserACL userAcl, org.exoplatform.services.security.Identity viewer) {
+  public static Predicate<String> viewableBy(UserACL userAcl,
+                                             org.exoplatform.services.security.Identity viewer,
+                                             AtomicInteger checks) {
     if (!UserAclPlugin.isGuest(viewer)) {
       return username -> true;
     }
-    return username -> username != null && userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, username, viewer);
+    return username -> {
+      if (username == null) {
+        return false;
+      }
+      checks.incrementAndGet();
+      return userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, username, viewer);
+    };
   }
 
   /**
-   * Returns a page of the usernames that pass {@code viewable}, in their order
-   * ({@link #viewablePage(Iterator, Function, Predicate, int, int)}).
-   *
-   * @param usernames the usernames, read only as far as the page needs
-   * @param viewable  the test of {@link #viewableBy}
-   * @param offset    the number of viewable users to skip
-   * @param limit     the most viewable users to return
-   * @return the page, never null
-   */
-  public static List<String> viewablePage(Iterator<String> usernames, Predicate<String> viewable, int offset, int limit) {
-    return viewablePage(usernames, Function.identity(), viewable, offset, limit);
-  }
-
-  /**
-   * Returns a page of the items whose user passes {@code viewable}, in their
-   * order: the offset and the limit count only those items, and the scan ends
-   * once the page is full, the items end, or
-   * {@value #MAX_GUEST_REFUSED_CHECKS} items failed the test, so that a page
-   * runs at most {@code offset + limit + MAX_GUEST_REFUSED_CHECKS} tests and
-   * reaches every user a guest may view as long as fewer users they may not
-   * view come before it. An item with no username is skipped and not counted.
+   * Returns a page of the items whose user passes {@code viewable}, read from
+   * a position of the list, in their order, and the position the next page
+   * starts at. The page ends when it holds {@code limit} items, when the list
+   * ends, or when the page ran {@value #MAX_CHECKS_PER_PAGE} checks, counted
+   * by {@code viewable} in {@code checks}: the item being decided is always
+   * decided, so each page moves forward by one item at least. An item with no
+   * username is passed over. The positions count every item of the list, so a
+   * next page started at the returned position neither skips nor repeats one,
+   * as long as the list does not change between the two pages. A page ended
+   * by its checks returns its position without reading further, so the next
+   * page may find the list ended.
    *
    * @param <T>      the type of the items
-   * @param items    the items, read only as far as the page needs
+   * @param items    the items, from {@code position} on, read only as far as
+   *                   the page needs
+   * @param position the position in the list of the first item
    * @param username the username of an item
-   * @param viewable the test of {@link #viewableBy}
-   * @param offset   the number of viewable items to skip
-   * @param limit    the most viewable items to return
-   * @return the page, never null
+   * @param viewable the test an item's user must pass, which counts its
+   *                   checks in {@code checks}
+   * @param checks   the count of the checks the page ran
+   * @param limit    the most items to return
+   * @return the page, and the position the next page starts at, null when the
+   *         list has ended
    */
-  public static <T> List<T> viewablePage(Iterator<T> items,
-                                         Function<T, String> username,
-                                         Predicate<String> viewable,
-                                         int offset,
-                                         int limit) {
+  public static <T> ViewablePage<T> viewablePage(Iterator<T> items,
+                                                 int position,
+                                                 Function<T, String> username,
+                                                 Predicate<String> viewable,
+                                                 AtomicInteger checks,
+                                                 int limit) {
     List<T> page = new ArrayList<>();
-    int skipped = 0;
-    int refused = 0;
-    while (page.size() < limit && refused < MAX_GUEST_REFUSED_CHECKS && items.hasNext()) {
-      T item = items.next();
-      String itemUsername = item == null ? null : username.apply(item);
-      if (itemUsername == null) {
-        continue;
+    int next = position;
+    while (page.size() < limit) {
+      if (checks.get() >= MAX_CHECKS_PER_PAGE) {
+        return new ViewablePage<>(page, next);
+      } else if (!items.hasNext()) {
+        return new ViewablePage<>(page, null);
       }
-      if (!viewable.test(itemUsername)) {
-        refused++;
-      } else if (skipped < offset) {
-        skipped++;
-      } else {
+      T item = items.next();
+      next++;
+      String itemUsername = item == null ? null : username.apply(item);
+      if (itemUsername != null && viewable.test(itemUsername)) {
         page.add(item);
       }
     }
-    return page;
+    return new ViewablePage<>(page, items.hasNext() ? next : null);
   }
 
   public static List<Identity> getUserIdentities(IdentityManager identityManager, List<String> usersToInvite) {
