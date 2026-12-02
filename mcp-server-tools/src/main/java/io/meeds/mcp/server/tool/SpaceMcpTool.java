@@ -36,13 +36,8 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -84,6 +79,7 @@ import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
+import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.space.constant.SpaceRegistration;
 import io.meeds.social.space.constant.SpaceVisibility;
@@ -295,7 +291,7 @@ public class SpaceMcpTool implements McpToolPlugin {
    * says where the next one starts ({@code UserToolUtils#viewablePage}). An
    * answer limited to a space
    * ({@link #getScopeSpaceId()}) lists only the users every member of that
-   * space may view ({@link #viewableByEveryReader}), with
+   * space may view ({@code UserToolUtils#viewableByEveryReader}), with
    * {@link #NOT_ALL_READERS_NOTE} when it left one out.
    */
   public SpaceUsersPageModel listUsersOfSpaceByRole(long spaceId,
@@ -659,7 +655,7 @@ public class SpaceMcpTool implements McpToolPlugin {
    * says where the next one starts ({@code UserToolUtils#viewablePage}). An
    * answer limited to a space
    * ({@link #getScopeSpaceId()}) lists only the users every member of that
-   * space may view ({@link #viewableByEveryReader}), with
+   * space may view ({@code UserToolUtils#viewableByEveryReader}), with
    * {@link #NOT_ALL_READERS_NOTE} when it left one out.
    */
   public SpaceMembersPageModel getSpaceMembers(long spaceId,
@@ -792,7 +788,7 @@ public class SpaceMcpTool implements McpToolPlugin {
   /**
    * Returns the test a user listed in the answer must pass: the caller's own
    * ({@code UserToolUtils#viewableBy}) and, for an answer limited to a space,
-   * read by every member of that space, {@link #viewableByEveryReader} too.
+   * read by every member of that space, {@code UserToolUtils#viewableByEveryReader} too.
    * Under a space scope, a user the caller may view but a reader may not sets
    * {@code leftOut}: a user the caller may not view is left out as in a
    * private conversation, which would not list them either. The
@@ -812,7 +808,7 @@ public class SpaceMcpTool implements McpToolPlugin {
       return callerTest;
     }
     Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
-    Predicate<String> everyReader = viewableByEveryReader(readersSpace == null ? null : readersSpace.getMembers(), checks);
+    Predicate<String> everyReader = UserToolUtils.viewableByEveryReader(userAcl, readersSpace == null ? null : readersSpace.getMembers(), checks);
     return username -> {
       if (!callerTest.test(username)) {
         return false;
@@ -823,44 +819,6 @@ public class SpaceMcpTool implements McpToolPlugin {
         return true;
       }
     };
-  }
-
-  /**
-   * Returns the test of a user every reader may view: a reader of the space
-   * is passed as is, since every member of a space may view every other one
-   * (social's user ACL plugin grants VIEW to a viewer who shares a space group
-   * with the user); any other user must be one social's user ACL plugin
-   * grants with VIEW to each reader, the readers' identities read once per
-   * answer and the test stopping at the first reader refused. A user who is
-   * not a member, only on the invited and pending lists, costs one VIEW check
-   * per reader when kept, each counted in {@code checks}: a page ends once it
-   * ran {@code UserToolUtils#MAX_CHECKS_PER_PAGE} checks, the user being
-   * decided always decided, so it runs at most that many checks plus the
-   * number of readers.
-   *
-   * @param readers the usernames of the members of the space the answer is
-   *                  read in
-   * @param checks  the count of the checks the page ran
-   * @return the test, on a username
-   */
-  Predicate<String> viewableByEveryReader(String[] readers, AtomicInteger checks) {
-    if (ArrayUtils.isEmpty(readers)) {
-      return username -> false;
-    }
-    Set<String> readerSet = new LinkedHashSet<>(Arrays.asList(readers));
-    Map<String, Optional<org.exoplatform.services.security.Identity>> readerIdentities = new HashMap<>();
-    return username -> username != null
-        && (readerSet.contains(username)
-            || readerSet.stream()
-                        .allMatch(reader -> readerIdentities.computeIfAbsent(reader,
-                                                                             r -> Optional.ofNullable(userAcl.getUserIdentity(r)))
-                                                            .map(identity -> {
-                                                              checks.incrementAndGet();
-                                                              return userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE,
-                                                                                                 username,
-                                                                                                 identity);
-                                                            })
-                                                            .orElse(false)));
   }
 
   private Space requireSpace(long spaceId) throws ObjectNotFoundException {

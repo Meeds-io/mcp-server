@@ -29,7 +29,9 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -45,6 +47,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.utils.ListAccess;
 import org.exoplatform.portal.config.UserACL;
@@ -63,11 +67,14 @@ import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.relationship.model.Relationship;
 import org.exoplatform.social.core.space.SpaceUtils;
+import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -94,6 +101,12 @@ class UserMcpToolAclTest {
   private final UserStateService                      userStateService       = mock(UserStateService.class);
 
   private final RelationshipManager                   relationshipManager    = mock(RelationshipManager.class);
+
+  private final SpaceService                          spaceService           = mock(SpaceService.class);
+
+  private final Space                                 space                  = new Space();
+
+  private static final long                           SPACE_ID               = 7L;
 
   private final org.exoplatform.services.security.Identity viewerAclIdentity =
                                                                              new org.exoplatform.services.security.Identity(VIEWER,
@@ -683,6 +696,100 @@ class UserMcpToolAclTest {
     verify(relationshipManager).delete(sent);
     assertEquals(DENIED.formatted("userc"),
                  assertThrows(IllegalAccessException.class, () -> userMcpTool.removeConnection("userc")).getMessage());
+  }
+
+  /**
+   * In an answer limited to a space, a profile some member of that space may
+   * not view is refused with the PO's text, though the asker and the other
+   * members may view it; the profile is not read. Mutants: the readers' test
+   * removed, which returns zoe; another text.
+   */
+  @Test
+  void getUserByUsernameInAnAnswerReadInASpaceRefusesAProfileOneMemberMayNotView() {
+    Long[] scope = { SPACE_ID };
+    UserMcpTool tool = scopedTool(scope);
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    Identity zoe = spy(userIdentity("zoe"));
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    org.exoplatform.services.security.Identity alice = readerIdentity("alice");
+    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", alice)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
+    space.setMembers(new String[] { "alice", "gina" });
+
+    assertEquals("I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.",
+                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
+    verify(zoe, never()).getProfile();
+  }
+
+  /**
+   * In an answer limited to a space, a profile every member may view is
+   * given, and a member's own profile with no check; with no scope, a private
+   * conversation, the asker's own access decides, whatever the members may
+   * view. Mutants: the readers' test applied with no scope, which refuses
+   * zoe; a member checked, which refuses gina.
+   */
+  @Test
+  void getUserByUsernameGivesAProfileEveryMemberMayViewAndAnyProfileInAPrivateConversation() throws Exception {
+    Long[] scope = { SPACE_ID };
+    UserMcpTool tool = scopedTool(scope);
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+    when(identityManager.getOrCreateUserIdentity("gina")).thenReturn(userIdentity("gina"));
+    org.exoplatform.services.security.Identity alice = readerIdentity("alice");
+    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", alice)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(true);
+    space.setMembers(new String[] { "alice", "gina" });
+
+    assertEquals("zoe", tool.getUserByUsername("zoe").getUsername());
+    assertEquals("gina", tool.getUserByUsername("gina").getUsername());
+    verify(userAcl, never()).hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), eq("gina"), any(org.exoplatform.services.security.Identity.class));
+
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
+    scope[0] = null;
+    assertEquals("zoe", tool.getUserByUsername("zoe").getUsername());
+  }
+
+  /**
+   * An acting identity that cannot be read refuses get_user_by_username,
+   * never reads as a private conversation. Mutant: the exception read as no
+   * scope, which returns zoe.
+   */
+  @Test
+  void getUserByUsernameIsRefusedWhenTheIdentityCannotBeRead() {
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+    try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
+      mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenThrow(new IllegalStateException("refused identity"));
+
+      assertThrows(IllegalStateException.class, () -> userMcpTool.getUserByUsername("zoe"));
+    }
+  }
+
+  private UserMcpTool scopedTool(Long[] scope) {
+    UserMcpTool tool = new UserMcpTool(identityManager,
+                                       mock(ProfilePropertyService.class),
+                                       userAcl,
+                                       mock(TranslationService.class),
+                                       portalConfigService,
+                                       relationshipManager,
+                                       userStateService) {
+      @Override
+      protected Long getScopeSpaceId() {
+        return scope[0];
+      }
+    };
+    ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    space.setId(String.valueOf(SPACE_ID));
+    when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
+    return tool;
+  }
+
+  private org.exoplatform.services.security.Identity readerIdentity(String username) {
+    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity(username);
+    when(userAcl.getUserIdentity(username)).thenReturn(identity);
+    return identity;
   }
 
   private List<String> usernames(List<UserModel> users) {
