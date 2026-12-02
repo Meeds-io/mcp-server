@@ -217,6 +217,12 @@ class SpaceMcpToolAclTest {
       SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10);
       assertTrue(membersPage.members().isEmpty());
       assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, membersPage.nextOffset());
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, membersPage.nextOffset(), 10)
+                               .members()
+                               .stream()
+                               .map(m -> m.user().getUsername())
+                               .toList());
       SpaceUsersPageModel users = spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 0, 10);
       assertTrue(users.users().isEmpty());
       assertTrue(users.hasMore());
