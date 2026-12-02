@@ -323,7 +323,7 @@
       "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["space_role", "offset", "limit"] },
       "icon": "fa-users",
       "title": "List space members",
-      "description": "Retrieve the list of users in a Space by role.",
+      "description": "Retrieve the list of users in a Space by role. Returns users, and a note when the answer is read by the members of a space and users not every member may see were left out: include that note in the answer as it is.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2240,7 +2240,7 @@
       "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["offset", "limit"] },
       "icon": "fa-users",
       "title": "Get space members with roles",
-      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER).",
+      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). Returns members, and a note when the answer is read by the members of a space and users not every member may see were left out: include that note in the answer as it is.",
       "input_schema": {
         "type": "object",
         "properties": {

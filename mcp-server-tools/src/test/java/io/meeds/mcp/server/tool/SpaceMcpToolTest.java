@@ -40,6 +40,7 @@ import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SpaceTemplateModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
@@ -131,12 +132,13 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void listUsersOfSpaceByRole() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<UserModel> members = spaceMcpTool.listUsersOfSpaceByRole(space.getSpaceId(),
-                                                                  SpaceRole.MEMBER,
-                                                                  0,
-                                                                  10);
+    SpaceUsersPageModel members = spaceMcpTool.listUsersOfSpaceByRole(space.getSpaceId(),
+                                                                      SpaceRole.MEMBER,
+                                                                      0,
+                                                                      10);
 
-    assertNotNull(members);
+    assertNotNull(members.users());
+    assertNull(members.note());
   }
 
   @Test
@@ -167,7 +169,7 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void getSpaceMembersIncludesManagerRole() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10);
+    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10).members();
 
     assertNotNull(members);
     assertTrue(members.stream()
