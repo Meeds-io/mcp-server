@@ -20,11 +20,13 @@ package io.meeds.mcp.server.tool.util;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -48,14 +50,21 @@ import io.meeds.social.user.plugin.UserAclPlugin;
 
 public class UserToolUtils {
 
+  /**
+   * The most users a guest may not view that one page of users meets before
+   * it ends short, holding the viewable users found so far.
+   */
+  public static final int                  MAX_GUEST_REFUSED_CHECKS     = 1000;
+
+  /** The one answer a guest gets for a user that does not exist, is disabled or is refused. */
+  public static final String               USER_ACCESS_DENIED           =
+                                                          "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
+
   private static final String              PROFILE_PROPERTY_FIELD_NAME  = "optionValue";
 
   private static final String              PROFILE_PROPERTY_OBJECT_TYPE = "propertySettingOption";
 
   private static final Map<String, String> DEFAULT_SITE_BY_USER         = new ConcurrentHashMap<>();
-
-  /** The most users a guest's page of a space's users reads. */
-  public static final int                  MAX_GUEST_USERS_SCANNED      = 1000;
 
   private UserToolUtils() {
     // Utils
@@ -155,15 +164,59 @@ public class UserToolUtils {
   }
 
   /**
-   * Returns how many users of a list a caller's page may read: for a guest
-   * caller, whose page keeps only the users they may view,
-   * {@value #MAX_GUEST_USERS_SCANNED}; for any other caller, all of them.
+   * Returns a page of the usernames that pass {@code viewable}, in their order
+   * ({@link #viewablePage(Iterator, Function, Predicate, int, int)}).
    *
-   * @param viewer the caller's security identity
-   * @return the number of users the page may read
+   * @param usernames the usernames, read only as far as the page needs
+   * @param viewable  the test of {@link #viewableBy}
+   * @param offset    the number of viewable users to skip
+   * @param limit     the most viewable users to return
+   * @return the page, never null
    */
-  public static long usersScannedFor(org.exoplatform.services.security.Identity viewer) {
-    return UserAclPlugin.isGuest(viewer) ? MAX_GUEST_USERS_SCANNED : Long.MAX_VALUE;
+  public static List<String> viewablePage(Iterator<String> usernames, Predicate<String> viewable, int offset, int limit) {
+    return viewablePage(usernames, Function.identity(), viewable, offset, limit);
+  }
+
+  /**
+   * Returns a page of the items whose user passes {@code viewable}, in their
+   * order: the offset and the limit count only those items, and the scan ends
+   * once the page is full, the items end, or
+   * {@value #MAX_GUEST_REFUSED_CHECKS} items failed the test, so that a page
+   * runs at most {@code offset + limit + MAX_GUEST_REFUSED_CHECKS} tests and
+   * reaches every user a guest may view as long as fewer users they may not
+   * view come before it. An item with no username is skipped and not counted.
+   *
+   * @param <T>      the type of the items
+   * @param items    the items, read only as far as the page needs
+   * @param username the username of an item
+   * @param viewable the test of {@link #viewableBy}
+   * @param offset   the number of viewable items to skip
+   * @param limit    the most viewable items to return
+   * @return the page, never null
+   */
+  public static <T> List<T> viewablePage(Iterator<T> items,
+                                         Function<T, String> username,
+                                         Predicate<String> viewable,
+                                         int offset,
+                                         int limit) {
+    List<T> page = new ArrayList<>();
+    int skipped = 0;
+    int refused = 0;
+    while (page.size() < limit && refused < MAX_GUEST_REFUSED_CHECKS && items.hasNext()) {
+      T item = items.next();
+      String itemUsername = item == null ? null : username.apply(item);
+      if (itemUsername == null) {
+        continue;
+      }
+      if (!viewable.test(itemUsername)) {
+        refused++;
+      } else if (skipped < offset) {
+        skipped++;
+      } else {
+        page.add(item);
+      }
+    }
+    return page;
   }
 
   public static List<Identity> getUserIdentities(IdentityManager identityManager, List<String> usersToInvite) {

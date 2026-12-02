@@ -27,8 +27,8 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.getUserIdentities;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
-import static io.meeds.mcp.server.tool.util.UserToolUtils.usersScannedFor;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.viewableBy;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.viewablePage;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -272,8 +272,8 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   /**
    * Lists the users holding a role in a space the caller may see. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
-   * they may view, the offset and the limit applying to those, among the
-   * first {@code UserToolUtils#MAX_GUEST_USERS_SCANNED} users of the space.
+   * they may view, the offset and the limit applying to those
+   * ({@code UserToolUtils#viewablePage}).
    */
   public List<UserModel> listUsersOfSpaceByRole(long spaceId,
                                                 SpaceRole spaceRole,
@@ -300,11 +300,10 @@ public class SpaceMcpTool implements McpToolPlugin {
       };
       if (ArrayUtils.isNotEmpty(usernames)) {
         Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-        return Stream.of(usernames)
-                     .limit(usersScannedFor(getCurrentUserAclIdentity()))
-                     .filter(viewable)
-                     .skip(getInteger(offset, DEFAULT_OFFSET))
-                     .limit(clampLimit(limit, DEFAULT_LIMIT))
+        return viewablePage(Arrays.asList(usernames).iterator(),
+                            viewable,
+                            getInteger(offset, DEFAULT_OFFSET),
+                            clampLimit(limit, DEFAULT_LIMIT)).stream()
                      .map(u -> toUserModel(identityManager,
                                            profilePropertyService,
                                            userAcl,
@@ -633,8 +632,8 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   /**
    * Lists the members of a space the caller may see, with their roles. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
-   * they may view, the offset and the limit applying to those, among the
-   * first {@code UserToolUtils#MAX_GUEST_USERS_SCANNED} users of the space.
+   * they may view, the offset and the limit applying to those
+   * ({@code UserToolUtils#viewablePage}).
    */
   public List<SpaceMemberModel> getSpaceMembers(long spaceId,
                                                 Integer offset,
@@ -649,11 +648,10 @@ public class SpaceMcpTool implements McpToolPlugin {
       return Collections.emptyList();
     }
     Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity());
-    return Stream.of(members)
-                 .limit(usersScannedFor(getCurrentUserAclIdentity()))
-                 .filter(viewable)
-                 .skip(getInteger(offset, DEFAULT_OFFSET))
-                 .limit(clampLimit(limit, DEFAULT_LIMIT))
+    return viewablePage(Arrays.asList(members).iterator(),
+                        viewable,
+                        getInteger(offset, DEFAULT_OFFSET),
+                        clampLimit(limit, DEFAULT_LIMIT)).stream()
                  .map(u -> new SpaceMemberModel(user(u, currentUsername), getUserRoles(spaceService, space, u)))
                  .filter(m -> m.user() != null)
                  .toList();
