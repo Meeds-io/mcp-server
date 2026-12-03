@@ -76,7 +76,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void getUserByUsername() {
+  void getUserByUsername() throws IllegalAccessException {
     UserModel user = userMcpTool.getUserByUsername(USERNAME);
 
     assertNotNull(user);
@@ -117,7 +117,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void sendConnectionRequestThenStatusIsPending() {
+  void sendConnectionRequestThenStatusIsPending() throws Exception {
     identityManager.getOrCreateUserIdentity("demo");
 
     userMcpTool.sendConnectionRequest("demo");
@@ -131,7 +131,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   }
 
   @Test
-  void acceptIncomingConnectionRequest() {
+  void acceptIncomingConnectionRequest() throws Exception {
     Identity mary = identityManager.getOrCreateUserIdentity("mary");
     Identity john = identityManager.getOrCreateUserIdentity(USERNAME);
     // mary invites john
@@ -554,7 +554,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   // --- online status -------------------------------------------------------
 
   @Test
-  void getUserOnlineStatusReflectsService() {
+  void getUserOnlineStatusReflectsService() throws IllegalAccessException {
     when(userStateService.isOnline(USERNAME)).thenReturn(true);
     when(userStateService.getUserState(USERNAME)).thenReturn(new UserStateModel(USERNAME, 1000000000000L, "available"));
 
@@ -569,7 +569,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   void listOnlineUsersMapsService() {
     when(userStateService.online()).thenReturn(List.of(new UserStateModel("mary", 1000000000000L, "available")));
 
-    List<OnlineStatusModel> online = userMcpTool.listOnlineUsers(0, 10);
+    List<OnlineStatusModel> online = userMcpTool.listOnlineUsers(null, 10).users();
 
     assertNotNull(online);
     assertTrue(online.stream().anyMatch(o -> "mary".equals(o.username())));
