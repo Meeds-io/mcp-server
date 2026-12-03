@@ -136,7 +136,7 @@ class ActivityMcpToolLikersAclTest {
       profile.setProperty(Profile.LAST_NAME, "Last " + username);
       profile.setProperty(Profile.FULL_NAME, "First " + username + " Last " + username);
       identity.setProfile(profile);
-      when(identityManager.getIdentity(Long.valueOf(id))).thenReturn(identity);
+      when(identityManager.getIdentity(id)).thenReturn(identity);
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
       id++;
     }
@@ -443,7 +443,7 @@ class ActivityMcpToolLikersAclTest {
     identity.setId(String.valueOf(id));
     identity.setEnable(true);
     identity.setProfile(new Profile(identity));
-    when(identityManager.getIdentity(Long.valueOf(id))).thenReturn(identity);
+    when(identityManager.getIdentity(id)).thenReturn(identity);
     when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
     return identity;
   }
