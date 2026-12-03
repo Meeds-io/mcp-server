@@ -718,9 +718,37 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
     space.setMembers(new String[] { "alice", "gina" });
 
-    assertEquals("I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.",
+    assertEquals("I can't provide information about this person here. Ask me in a private conversation for more details.",
                  assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
     verify(zoe, never()).getProfile();
+  }
+
+  /**
+   * In an answer limited to a space, a user that does not exist and a
+   * disabled one get the same text as a profile some member may not view, so
+   * that the members reading the answer can't tell whether an account exists;
+   * with no scope, a private conversation, both read as no user. Mutants: the
+   * missing or disabled user returned as null under a scope; the text given
+   * with no scope.
+   */
+  @Test
+  void getUserByUsernameInAnAnswerReadInASpaceGivesAMissingOrDisabledUserTheSameText() throws Exception {
+    Long[] scope = { SPACE_ID };
+    UserMcpTool tool = scopedTool(scope);
+    ConversationState.setCurrent(new ConversationState(internalViewer()));
+    Identity disabled = userIdentity("former");
+    disabled.setEnable(false);
+    when(identityManager.getOrCreateUserIdentity("former")).thenReturn(disabled);
+    space.setMembers(new String[] { "alice", "gina" });
+
+    for (String username : List.of("nobody", "former")) {
+      assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
+                   assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername(username)).getMessage());
+    }
+
+    scope[0] = null;
+    assertNull(tool.getUserByUsername("nobody"));
+    assertNull(tool.getUserByUsername("former"));
   }
 
   /**
@@ -757,7 +785,8 @@ class UserMcpToolAclTest {
    * view gets the guest's one answer, never the space's text, which would
    * tell that the account exists; a user the guest may view but a member may
    * not gets the space's text. Mutant: the readers' test run before the
-   * guest's, which gives zoe the space's text.
+   * guest's, which gives zoe, and nobody, who does not exist, the space's
+   * text.
    */
   @Test
   void getUserByUsernameInAnAnswerReadInASpaceChecksAGuestAskerFirst() {
@@ -775,8 +804,10 @@ class UserMcpToolAclTest {
 
     assertEquals(DENIED.formatted("zoe"),
                  assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
-    assertEquals(UserMcpTool.PROFILE_NOT_SHAREABLE_HERE,
+    assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
                  assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("userc")).getMessage());
+    assertEquals(DENIED.formatted("nobody"),
+                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("nobody")).getMessage());
   }
 
   /**

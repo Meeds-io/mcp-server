@@ -523,7 +523,7 @@
       "space_scope": { "unscoped": true, "allowed_args": ["username"] },
       "icon": "fa-user",
       "title": "Get a user info",
-      "description": "Provides identity and profile information of a user by username. When the answer is read by the members of a space and not every member may view that user, the call is refused with a text for the person who asked: give that text in the answer as it is.",
+      "description": "Provides identity and profile information of a user by username. When the answer is read by the members of a space and that user does not exist, is disabled or not every member may view them, the call is refused with a text for the person who asked: give that text in the answer as it is.",
       "input_schema": {
         "type": "object",
         "properties": {
