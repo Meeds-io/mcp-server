@@ -75,6 +75,8 @@ import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.service.PageTokenService;
+import io.meeds.mcp.server.tool.service.PageTokens;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.translation.service.TranslationService;
@@ -91,6 +93,10 @@ class SpaceMcpToolAclTest {
 
   private static final long   SPACE_ID = 7L;
 
+  private static final String MEMBERS  = "get_space_members:" + SPACE_ID;
+
+  private final PageTokenService tokens = PageTokens.create();
+
   private final SpaceService  spaceService = mock(SpaceService.class);
 
   private final SpaceMcpTool  spaceMcpTool = new SpaceMcpTool();
@@ -103,6 +109,7 @@ class SpaceMcpToolAclTest {
   @BeforeEach
   void setUp() {
     ReflectionTestUtils.setField(spaceMcpTool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(spaceMcpTool, "pageTokenService", tokens);
     ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
     space.setId(String.valueOf(SPACE_ID));
     when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
@@ -157,21 +164,21 @@ class SpaceMcpToolAclTest {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       assertEquals(List.of("userc", "userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, 2, 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(2, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("userd"),
-                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, 0, 10).users().stream().map(UserModel::getUsername).toList());
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
       assertEquals(List.of("userc", "userd"),
-                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 0, 10).users().stream().map(UserModel::getUsername).toList());
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10).users().stream().map(UserModel::getUsername).toList());
       assertEquals(List.of("userd"),
-                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 2, 10).users().stream().map(UserModel::getUsername).toList());
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, tokens.tokenOf(2, USERNAME, role(SpaceRole.MEMBER)), 10).users().stream().map(UserModel::getUsername).toList());
 
       ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
       assertEquals(List.of("zoe", "userc", "userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10).members().stream().map(SpaceMemberModel::user).map(UserModel::getUsername).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(SpaceMemberModel::user).map(UserModel::getUsername).toList());
       assertEquals(List.of("zoe", "userd"),
-                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, 0, 10).users().stream().map(UserModel::getUsername).toList());
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
     }
   }
 
@@ -214,16 +221,16 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10);
+      SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10);
       assertTrue(membersPage.members().isEmpty());
-      assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, membersPage.nextOffset());
+      assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, tokens.positionOf(membersPage.nextOffset(), USERNAME, MEMBERS));
       assertEquals(List.of("user1050"),
                    spaceMcpTool.getSpaceMembers(SPACE_ID, membersPage.nextOffset(), 10)
                                .members()
                                .stream()
                                .map(m -> m.user().getUsername())
                                .toList());
-      SpaceUsersPageModel users = spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 0, 10);
+      SpaceUsersPageModel users = spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10);
       assertTrue(users.users().isEmpty());
       assertTrue(users.hasMore());
       assertEquals(List.of("user1050"),
@@ -235,7 +242,7 @@ class SpaceMcpToolAclTest {
 
       ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, 1050, 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
     }
   }
 
@@ -277,9 +284,9 @@ class SpaceMcpToolAclTest {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, 1050, 1).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 1).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 1050, 1).users()
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, tokens.tokenOf(1050, USERNAME, role(SpaceRole.MEMBER)), 1).users()
                                .stream()
                                .map(UserModel::getUsername)
                                .toList());
@@ -310,6 +317,7 @@ class SpaceMcpToolAclTest {
       }
     };
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
 
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
@@ -770,22 +778,22 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      SpaceUsersPageModel invited = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, 0, 10);
+      SpaceUsersPageModel invited = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, null, 10);
       assertEquals(List.of("userd"), invited.users().stream().map(UserModel::getUsername).toList());
       assertEquals(SpaceMcpTool.NOT_ALL_READERS_NOTE, invited.note());
 
-      SpaceUsersPageModel members = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 0, 10);
+      SpaceUsersPageModel members = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10);
       assertEquals(List.of("alice", "gina", "userc"), members.users().stream().map(UserModel::getUsername).toList());
       assertNull(members.note());
       verify(userAcl, never()).hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), eq("userc"), any(Identity.class));
 
-      SpaceMembersPageModel spaceMembers = tool.getSpaceMembers(SPACE_ID, 0, 10);
+      SpaceMembersPageModel spaceMembers = tool.getSpaceMembers(SPACE_ID, null, 10);
       assertEquals(List.of("alice", "gina", "userc"),
                    spaceMembers.members().stream().map(m -> m.user().getUsername()).toList());
       assertNull(spaceMembers.note());
 
       scope[0] = null;
-      invited = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, 0, 10);
+      invited = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, null, 10);
       assertEquals(List.of("zoe", "userd"), invited.users().stream().map(UserModel::getUsername).toList());
       assertNull(invited.note());
     }
@@ -811,12 +819,12 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      SpaceMembersPageModel page = tool.getSpaceMembers(SPACE_ID, 0, 10);
+      SpaceMembersPageModel page = tool.getSpaceMembers(SPACE_ID, null, 10);
       assertEquals(List.of("userc"), page.members().stream().map(m -> m.user().getUsername()).toList());
       assertNull(page.note());
 
       scope[0] = null;
-      page = tool.getSpaceMembers(SPACE_ID, 0, 10);
+      page = tool.getSpaceMembers(SPACE_ID, null, 10);
       assertEquals(List.of("userc"), page.members().stream().map(m -> m.user().getUsername()).toList());
       assertNull(page.note());
     }
@@ -874,9 +882,9 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      SpaceUsersPageModel page = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, 0, 10);
+      SpaceUsersPageModel page = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, null, 10);
       assertEquals(List.of("zoe"), page.users().stream().map(UserModel::getUsername).toList());
-      assertEquals(1, page.nextOffset());
+      assertEquals(1, tokens.positionOf(page.nextOffset(), USERNAME, role(SpaceRole.INVITED)));
       assertTrue(page.hasMore());
       assertNull(page.note());
     }
@@ -896,9 +904,9 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
       mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenThrow(new IllegalStateException("refused identity"));
 
-      assertThrows(IllegalStateException.class, () -> spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10));
+      assertThrows(IllegalStateException.class, () -> spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10));
       assertThrows(IllegalStateException.class,
-                   () -> spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, 0, 10));
+                   () -> spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10));
     }
   }
 
@@ -916,6 +924,7 @@ class SpaceMcpToolAclTest {
     when(site.getName()).thenReturn("dw");
     when(portalConfigService.getDefaultSite(anyString())).thenReturn(site);
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
     ReflectionTestUtils.setField(tool, "userAcl", userAcl);
     ReflectionTestUtils.setField(tool, "identityManager", identityManager);
     ReflectionTestUtils.setField(tool, "portalConfigService", portalConfigService);
@@ -956,6 +965,7 @@ class SpaceMcpToolAclTest {
       }
     };
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
     return tool;
   }
 
@@ -992,6 +1002,10 @@ class SpaceMcpToolAclTest {
     subSpace.setMembers(new String[0]);
     subSpace.setManagers(new String[0]);
     return subSpace;
+  }
+
+  private static String role(SpaceRole role) {
+    return "list_users_of_space_by_role:" + SPACE_ID + ":" + role;
   }
 
 }

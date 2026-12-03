@@ -73,6 +73,8 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
+import io.meeds.mcp.server.tool.service.PageTokenService;
+import io.meeds.mcp.server.tool.service.PageTokens;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.translation.service.TranslationService;
@@ -90,6 +92,12 @@ class UserMcpToolAclTest {
   private static final String                         VIEWER                 = "guest";
 
   private static final long                           SPACE_ID               = 7L;
+
+  private static final String                         ONLINE                 = "list_online_users";
+
+  private static final String                         USERB_CONNECTIONS      = "list_user_connections:userb";
+
+  private final PageTokenService                      tokens                 = PageTokens.create();
 
   private static final String                         DENIED                 =
                                                              "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
@@ -125,6 +133,7 @@ class UserMcpToolAclTest {
 
   @BeforeEach
   void setUp() {
+    ReflectionTestUtils.setField(userMcpTool, "pageTokenService", tokens);
     ConversationState.setCurrent(new ConversationState(viewerAclIdentity));
     // What building a profile needs, so that a missing check fails on the
     // assertion and not on an unstubbed collaborator
@@ -323,9 +332,9 @@ class UserMcpToolAclTest {
     when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
 
     assertEquals(DENIED.formatted("zoe"),
-                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("zoe", 0, 10)).getMessage());
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("zoe", null, 10)).getMessage());
     assertEquals(DENIED.formatted("nobody"),
-                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("nobody", 0, 10)).getMessage());
+                 assertThrows(IllegalAccessException.class, () -> userMcpTool.listUserConnections("nobody", null, 10)).getMessage());
     verifyNoInteractions(relationshipManager);
   }
 
@@ -338,7 +347,7 @@ class UserMcpToolAclTest {
     when(relationshipManager.getConnections(userb)).thenReturn(connections);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
 
-    assertEquals(List.of("userc"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
+    assertEquals(List.of("userc"), usernames(userMcpTool.listUserConnections("userb", null, 10)));
   }
 
   @Test
@@ -349,7 +358,7 @@ class UserMcpToolAclTest {
     ListAccess<Identity> connections = listAccess(userIdentity("zoe"), userIdentity("userc"));
     when(relationshipManager.getConnections(userb)).thenReturn(connections);
 
-    assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
+    assertEquals(List.of("zoe", "userc"), usernames(userMcpTool.listUserConnections("userb", null, 10)));
     verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
     // An internal viewer's page reads its limit and one more, in one load
     verify(connections).load(0, 11);
@@ -495,9 +504,9 @@ class UserMcpToolAclTest {
     when(userStateService.online()).thenReturn(online);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity)).thenReturn(true);
 
-    UsersPageModel<OnlineStatusModel> first = userMcpTool.listOnlineUsers(0, 10);
+    UsersPageModel<OnlineStatusModel> first = userMcpTool.listOnlineUsers(null, 10);
     assertTrue(first.users().isEmpty());
-    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, first.nextOffset());
+    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, tokens.positionOf(first.nextOffset(), caller(), ONLINE));
     assertTrue(first.hasMore());
     verify(userAcl, never()).hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "late", viewerAclIdentity);
 
@@ -520,12 +529,12 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userd", viewerAclIdentity)).thenReturn(true);
 
-    assertEquals(List.of("userc", "userd"), userMcpTool.listOnlineUsers(0, 10).users().stream().map(OnlineStatusModel::username).toList());
-    assertEquals(List.of("userd"), userMcpTool.listOnlineUsers(2, 10).users().stream().map(OnlineStatusModel::username).toList());
+    assertEquals(List.of("userc", "userd"), userMcpTool.listOnlineUsers(null, 10).users().stream().map(OnlineStatusModel::username).toList());
+    assertEquals(List.of("userd"), userMcpTool.listOnlineUsers(tokens.tokenOf(2, caller(), ONLINE), 10).users().stream().map(OnlineStatusModel::username).toList());
 
     ConversationState.setCurrent(new ConversationState(internalViewer()));
     assertEquals(List.of("zoe", "userc", "userd"),
-                 userMcpTool.listOnlineUsers(0, 10).users().stream().map(OnlineStatusModel::username).toList());
+                 userMcpTool.listOnlineUsers(null, 10).users().stream().map(OnlineStatusModel::username).toList());
   }
 
   /**
@@ -549,8 +558,8 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user120", viewerAclIdentity)).thenReturn(true);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user140", viewerAclIdentity)).thenReturn(true);
 
-    assertEquals(List.of("user120", "user140"), usernames(userMcpTool.listUserConnections("userb", 0, 10)));
-    assertEquals(List.of("user140"), usernames(userMcpTool.listUserConnections("userb", 121, 10)));
+    assertEquals(List.of("user120", "user140"), usernames(userMcpTool.listUserConnections("userb", null, 10)));
+    assertEquals(List.of("user140"), usernames(userMcpTool.listUserConnections("userb", tokens.tokenOf(121, caller(), USERB_CONNECTIONS), 10)));
   }
 
   /**
@@ -572,9 +581,9 @@ class UserMcpToolAclTest {
     when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user1000", viewerAclIdentity)).thenReturn(true);
 
-    UsersPageModel<UserModel> first = userMcpTool.listUserConnections("userb", 0, 10);
+    UsersPageModel<UserModel> first = userMcpTool.listUserConnections("userb", null, 10);
     assertTrue(first.users().isEmpty());
-    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, first.nextOffset());
+    assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, tokens.positionOf(first.nextOffset(), caller(), USERB_CONNECTIONS));
     assertEquals(List.of("user1000"), usernames(userMcpTool.listUserConnections("userb", first.nextOffset(), 1)));
   }
 
@@ -598,8 +607,8 @@ class UserMcpToolAclTest {
     when(relationshipManager.getConnections(userb)).thenReturn(listAccess);
     when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), same(viewerAclIdentity))).thenReturn(true);
 
-    assertEquals(List.of("user1050", "user1051"), usernames(userMcpTool.listUserConnections("userb", 1050, 2)));
-    assertEquals(List.of("user0"), usernames(userMcpTool.listUserConnections("userb", 0, 1)));
+    assertEquals(List.of("user1050", "user1051"), usernames(userMcpTool.listUserConnections("userb", tokens.tokenOf(1050, caller(), USERB_CONNECTIONS), 2)));
+    assertEquals(List.of("user0"), usernames(userMcpTool.listUserConnections("userb", null, 1)));
   }
 
   /**
@@ -840,6 +849,7 @@ class UserMcpToolAclTest {
       }
     };
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
     space.setId(String.valueOf(SPACE_ID));
     when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
     return tool;
@@ -900,6 +910,10 @@ class UserMcpToolAclTest {
     Profile profile = new Profile(identity);
     identity.setProfile(profile);
     return identity;
+  }
+
+  private static String caller() {
+    return ConversationState.getCurrent().getIdentity().getUserId();
   }
 
 }
