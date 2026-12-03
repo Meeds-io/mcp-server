@@ -56,6 +56,7 @@ import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvide
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
+import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import org.exoplatform.social.core.space.SpaceUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -131,6 +132,9 @@ class ActivityMcpToolLikersAclTest {
       identity.setEnable(true);
       Profile profile = new Profile(identity);
       profile.setProperty(Profile.ABOUT_ME, "About " + username);
+      profile.setProperty(Profile.FIRST_NAME, "First " + username);
+      profile.setProperty(Profile.LAST_NAME, "Last " + username);
+      profile.setProperty(Profile.FULL_NAME, "First " + username + " Last " + username);
       identity.setProfile(profile);
       when(identityManager.getIdentity(Long.valueOf(id))).thenReturn(identity);
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
@@ -273,10 +277,12 @@ class ActivityMcpToolLikersAclTest {
    * with no note, as the activity's likes list shows them to every member;
    * a liker some member may not view keeps only the entry that list shows,
    * here zoe's username, names, avatar and kind of account and no other
-   * field, while a liker every member may view keeps the full entry.
+   * field, while a liker every member may view keeps the full entry. The
+   * names are visible profile fields, so the full entry carries them.
    * Mutants: the readers' test dropping zoe; zoe's full entry kept; zoe's
    * entry copied whole with only the profile page link and the login id
-   * taken out, which keeps her banner and about me; userc reduced as well.
+   * taken out, which keeps her banner and about me; zoe's names left out of
+   * her entry; userc reduced as well.
    */
   @Test
   void getActivityLikersInAnAnswerReadInASpaceKeepsEveryLikerAndOnlyTheNamesOfOneAMemberMayNotView() throws Exception {
@@ -288,6 +294,14 @@ class ActivityMcpToolLikersAclTest {
       when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, liker, gina)).thenReturn(!"zoe".equals(liker));
     }
     ActivityMcpTool tool = scopedTool(new String[] { "alice", "gina" });
+    ProfilePropertyService profilePropertyService =
+                                                  (ProfilePropertyService) ReflectionTestUtils.getField(activityMcpTool,
+                                                                                                        "profilePropertyService");
+    for (String name : List.of(Profile.FIRST_NAME, Profile.LAST_NAME, Profile.FULL_NAME)) {
+      ProfilePropertySetting setting = new ProfilePropertySetting();
+      setting.setVisible(true);
+      when(profilePropertyService.getProfileSettingByName(name)).thenReturn(setting);
+    }
 
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
@@ -304,9 +318,11 @@ class ActivityMcpToolLikersAclTest {
                                            // the converter writes UserModel's isGuest() and isInternal() under
                                            // their bean names too, on every user the tools answer
                                            "guest",
-                                           "internal");
+                                           "internal",
+                                           // and getName(), the display name
+                                           "name");
       Set<String> zoe = answeredKeys(page.users().get(0));
-      assertTrue(zoe.contains("avatar_url"), zoe::toString);
+      assertTrue(zoe.containsAll(Set.of("avatar_url", "first_name", "last_name", "display_name")), zoe::toString);
       assertTrue(likesListFields.containsAll(zoe), zoe::toString);
       Set<String> userc = answeredKeys(page.users().get(1));
       assertTrue(userc.containsAll(Set.of("profile_page_url", "login_id", "banner_url", "about_me")), userc::toString);
