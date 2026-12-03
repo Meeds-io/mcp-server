@@ -34,13 +34,13 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.springframework.ai.tool.execution.DefaultToolCallResultConverter;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.commons.utils.CommonsUtils;
@@ -60,8 +60,6 @@ import org.exoplatform.social.core.space.SpaceUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.service.PageTokens;
@@ -69,6 +67,8 @@ import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Pins the guest rule of {@link ActivityMcpTool#getActivityLikers} with plain
@@ -80,6 +80,8 @@ class ActivityMcpToolLikersAclTest {
   private static final long       ACTIVITY_ID     = 12L;
 
   private static final long       SPACE_ID        = 7L;
+
+  private static final long       OTHER_ACTIVITY_ID = 13L;
 
   private static final String     LIST            = "get_activity_likers:" + ACTIVITY_ID;
 
@@ -243,17 +245,23 @@ class ActivityMcpToolLikersAclTest {
   }
 
   /**
-   * The offset is a value the likers of this activity gave this caller: a
-   * value given for another activity's likers, or a position written by
-   * hand, is refused with the text that says what to send. Mutants: the
-   * activity left out of the list's name, which opens the first; a plain
-   * number read as a position.
+   * The offset is a value the likers of this activity gave this caller: the
+   * next_offset the likers of another activity gave the same caller, or a
+   * position written by hand, is refused with the text that says what to
+   * send. Mutants: the activity left out of the list's name, which opens the
+   * other activity's value; a plain number read as a position.
    */
   @Test
-  void getActivityLikersRefusesAnOffsetThisListDidNotGive() {
+  void getActivityLikersRefusesAnOffsetThisListDidNotGive() throws Exception {
     ConversationState.setCurrent(new ConversationState(guest));
+    ExoSocialActivity other = mock(ExoSocialActivity.class);
+    when(activityManager.getActivity(String.valueOf(OTHER_ACTIVITY_ID))).thenReturn(other);
+    when(activityManager.isActivityViewable(eq(other), any())).thenReturn(true);
+    when(other.getLikeIdentityIds()).thenReturn(new String[] { "1", "2", "3" });
+    String otherValue = activityMcpTool.getActivityLikers(OTHER_ACTIVITY_ID, null, 1).nextOffset();
+    assertEquals(1, activityMcpTool.getActivityLikers(OTHER_ACTIVITY_ID, otherValue, 1).users().size());
 
-    for (String offset : List.of(tokens.tokenOf(2, "guest", "get_activity_likers:13"), "2")) {
+    for (String offset : List.of(otherValue, "2")) {
       assertEquals(PageTokenService.OFFSET_NOT_GIVEN,
                    assertThrows(IllegalArgumentException.class,
                                 () -> activityMcpTool.getActivityLikers(ACTIVITY_ID, offset, 10)).getMessage());
@@ -293,12 +301,14 @@ class ActivityMcpToolLikersAclTest {
                                            "avatar_url",
                                            "is_guest",
                                            "is_internal",
+                                           // the converter writes UserModel's isGuest() and isInternal() under
+                                           // their bean names too, on every user the tools answer
                                            "guest",
                                            "internal");
-      Set<String> zoe = new ObjectMapper().convertValue(page.users().get(0), Map.class).keySet();
+      Set<String> zoe = answeredKeys(page.users().get(0));
       assertTrue(zoe.contains("avatar_url"), zoe::toString);
       assertTrue(likesListFields.containsAll(zoe), zoe::toString);
-      Set<String> userc = new ObjectMapper().convertValue(page.users().get(1), Map.class).keySet();
+      Set<String> userc = answeredKeys(page.users().get(1));
       assertTrue(userc.containsAll(Set.of("profile_page_url", "login_id", "banner_url", "about_me")), userc::toString);
     }
   }
@@ -420,6 +430,15 @@ class ActivityMcpToolLikersAclTest {
     when(identityManager.getIdentity(Long.valueOf(id))).thenReturn(identity);
     when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
     return identity;
+  }
+
+  /**
+   * Returns the keys of a user as the tool's answer carries it to the model:
+   * the JSON Spring AI's result converter writes.
+   */
+  private static Set<String> answeredKeys(UserModel user) {
+    String json = new DefaultToolCallResultConverter().convert(user, UserModel.class);
+    return new java.util.HashSet<>(JsonMapper.builder().build().readTree(json).propertyNames());
   }
 
   private List<String> usernames(UsersPageModel<UserModel> page) {
