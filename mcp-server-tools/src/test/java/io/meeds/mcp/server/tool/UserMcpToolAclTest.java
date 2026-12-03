@@ -791,14 +791,16 @@ class UserMcpToolAclTest {
 
   /**
    * A guest asker in an answer limited to a space: a user the guest may not
-   * view gets the guest's one answer, never the space's text, which would
-   * tell that the account exists; a user the guest may view but a member may
-   * not gets the space's text. Mutant: the readers' test run before the
-   * guest's, which gives zoe, and nobody, who does not exist, the space's
-   * text.
+   * view, a user the guest may view but a member may not, and a user who does
+   * not exist all get the space's one text, so that no reader of the answer
+   * can tell whether the account exists (EXO-95671); with no scope, the guest
+   * keeps their own refusal for the first and the last. Mutants: the guest's
+   * refusal left as it is under a scope, which gives zoe and nobody the
+   * guest's text; the guest's refusal turned into the space's text with no
+   * scope, which gives it to them in a private conversation.
    */
   @Test
-  void getUserByUsernameInAnAnswerReadInASpaceChecksAGuestAskerFirst() {
+  void getUserByUsernameInAnAnswerReadInASpaceGivesAGuestAskerTheOneText() throws Exception {
     Long[] scope = { SPACE_ID };
     UserMcpTool tool = scopedTool(scope);
     Identity zoe = userIdentity("zoe");
@@ -811,12 +813,18 @@ class UserMcpToolAclTest {
     when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", gina)).thenReturn(false);
     space.setMembers(new String[] { VIEWER, "gina" });
 
+    for (String username : new String[] { "zoe", "userc", "nobody" }) {
+      assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
+                   assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername(username)).getMessage(),
+                   username);
+    }
+
+    scope[0] = null;
     assertEquals(DENIED.formatted("zoe"),
                  assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
-    assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
-                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("userc")).getMessage());
     assertEquals(DENIED.formatted("nobody"),
                  assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("nobody")).getMessage());
+    assertEquals("userc", tool.getUserByUsername("userc").getUsername());
   }
 
   /**
