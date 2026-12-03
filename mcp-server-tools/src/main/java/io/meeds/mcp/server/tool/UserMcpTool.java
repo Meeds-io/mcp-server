@@ -177,22 +177,32 @@ public class UserMcpTool implements McpToolPlugin {
    * member of that space reads, gives the profile only when every member may
    * view it ({@code UserToolUtils#viewableByEveryReader}), and otherwise
    * refuses with {@link #PERSON_NOT_SHAREABLE_HERE}, the same answer as for a
-   * user that does not exist or is disabled. A guest caller's own refusal
-   * comes first.
+   * user that does not exist or is disabled. A guest caller's own test runs
+   * first and still decides whether the profile is given, but its refusal is
+   * given there as that same text, so that no reader of the answer can tell
+   * whether the account exists (EXO-95671).
    *
    * @return the user, or null when no enabled user has this username, the
    *         caller is not a guest and the answer is not limited to a space
-   * @throws IllegalAccessException when the caller is a guest and no enabled
-   *           user they may view has this username, or when the answer is
-   *           limited to a space and no enabled user every member of it may
-   *           view has this username
+   * @throws IllegalAccessException when the answer is limited to a space and
+   *           no enabled user that the caller, when a guest, and every member
+   *           of it may view has this username, with
+   *           {@link #PERSON_NOT_SHAREABLE_HERE}; otherwise when the caller is
+   *           a guest and no enabled user they may view has this username
    */
   public UserModel getUserByUsername(String username) throws IllegalAccessException {
     if (StringUtils.isBlank(username)) {
       throw new IllegalArgumentException("Parameter 'username' is mandatory");
     }
     Identity identity = identityManager.getOrCreateUserIdentity(username);
-    checkGuestMayView(username, identity);
+    try {
+      checkGuestMayView(username, identity);
+    } catch (IllegalAccessException e) {
+      if (getScopeSpaceId() != null) {
+        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
+      }
+      throw e;
+    }
     checkEveryReaderMayView(identity);
     if (identity == null || !identity.isEnable()) {
       return null;
