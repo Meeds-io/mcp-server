@@ -1021,7 +1021,7 @@
       "name": "get_activity_likers",
       "icon": "fa-stream",
       "title": "Get activity likers",
-      "description": "Get a paginated list of users who liked an activity (Also Known As 'post'). Returns users, next_offset and has_more. When the answer is read by the members of a space, a liker not every member may view comes with their name, avatar and kind of account (guest or internal) only. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
+      "description": "Get a paginated list of users who liked an activity (Also Known As 'post'). Returns users, next_offset and has_more. When the answer is read by the members of a space, a liker not every member may view comes with their username, name, avatar and kind of account (guest or internal) only. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
       "input_schema": {
         "type": "object",
         "properties": {
