@@ -33,8 +33,10 @@ import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpToolUtils.toCamelCase;
 import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -427,10 +429,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         throw e;
       } catch (Exception e) {
         // Spring AI's MethodToolCallback wraps the tool method's exception in a
-        // ToolExecutionException; unwrap it so the tool's LLM-directed message
-        // (e.g. "provide exactly one image source", "The image URL returned HTTP
-        // 429.") reaches the LLM instead of the generic explanation below.
-        Throwable cause = e instanceof ToolExecutionException && e.getCause() != null ? e.getCause() : e;
+        // ToolExecutionException, and a proxied tool's undeclared checked
+        // exception comes wrapped again; unwrap them so the tool's LLM-directed
+        // message (e.g. "provide exactly one image source", "The image URL
+        // returned HTTP 429.") reaches the LLM instead of the generic
+        // explanation below.
+        Throwable cause = toolCause(e);
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_ERROR)
                                                                   .toolOutput("Error: %s".formatted(cause.getMessage()))
                                                                   .completed(true)
@@ -461,6 +465,29 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                                                     "Tool '%s' execution isn't allowed: the tool is switched off" :
                                                                                                     "Tool '%s' execution isn't allowed switch selected scopes").formatted(toolMethod.getName()));
       }
+    }
+
+    /**
+     * The exception the tool method itself threw, under the wrappers between
+     * it and this callback: Spring AI's {@link ToolExecutionException}, the
+     * {@link UndeclaredThrowableException} a Spring proxy throws for a checked
+     * exception the method doesn't declare (an add-on's {@code @SneakyThrows}
+     * refusal), and a reflective call's {@link InvocationTargetException}.
+     *
+     * @param e the exception the call ended with
+     * @return the innermost exception that isn't one of those wrappers, or
+     *         {@code e} when it wraps nothing
+     */
+    static Throwable toolCause(Throwable e) {
+      Throwable cause = e;
+      while ((cause instanceof ToolExecutionException
+              || cause instanceof UndeclaredThrowableException
+              || cause instanceof InvocationTargetException)
+             && cause.getCause() != null
+             && cause.getCause() != cause) {
+        cause = cause.getCause();
+      }
+      return cause;
     }
 
     /**
