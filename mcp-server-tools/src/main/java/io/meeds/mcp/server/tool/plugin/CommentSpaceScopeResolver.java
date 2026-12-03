@@ -22,8 +22,11 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.ActivityManager;
+import org.exoplatform.social.core.manager.IdentityManager;
 
 import io.meeds.mcp.server.plugin.SpaceScopeResolver;
 
@@ -47,6 +50,12 @@ public class CommentSpaceScopeResolver implements SpaceScopeResolver {
 
   @Autowired
   private ActivityManager    activityManager;
+
+  @Autowired
+  private IdentityManager    identityManager;
+
+  @Autowired
+  private UserACL            userAcl;
 
   /**
    * @return {@value #NAME}
@@ -78,6 +87,40 @@ public class CommentSpaceScopeResolver implements SpaceScopeResolver {
     } catch (RuntimeException e) {
       log.debug("The space of comment '{}' couldn't be read", objectId, e);
       return null;
+    }
+  }
+
+  /**
+   * Tells whether a person could change the comment in person, as social
+   * decides it for the comment's own edit action
+   * ({@link ActivityManager#isActivityEditable}, the check the comment update
+   * REST endpoint and {@code update_comment} apply): by default its author.
+   *
+   * @param objectId the comment id, without its {@code comment} prefix
+   * @param userName the person a digital worker would change the comment for
+   * @return true when the person could change it; false for an activity that
+   *         isn't a comment, a missing comment, a deleted or disabled person,
+   *         or a lookup that fails
+   */
+  @Override
+  public Boolean canEdit(String objectId, String userName) {
+    if (StringUtils.isBlank(userName)) {
+      return false;
+    }
+    try {
+      ExoSocialActivity comment = activityManager.getActivity(objectId);
+      if (comment == null || !comment.isComment()) {
+        return false;
+      }
+      Identity person = identityManager.getOrCreateUserIdentity(userName);
+      if (person == null || person.isDeleted() || !person.isEnable()) {
+        return false;
+      }
+      org.exoplatform.services.security.Identity aclIdentity = userAcl.getUserIdentity(userName);
+      return aclIdentity != null && activityManager.isActivityEditable(comment, aclIdentity);
+    } catch (RuntimeException e) {
+      log.debug("Whether '{}' may change comment '{}' couldn't be told", userName, objectId, e);
+      return false;
     }
   }
 

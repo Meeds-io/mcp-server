@@ -174,6 +174,52 @@ class ActivityMcpToolMentionScopeTest {
   }
 
   /**
+   * A comment edit of a call limited to a space is checked like a new
+   * comment: one naming a user outside the space is refused, naming that user,
+   * and nothing is saved; one naming members only is saved; outside a space
+   * scope an outsider may be named, as before.
+   * Mutant: the check removed from {@code update_comment}.
+   */
+  @Test
+  void aCommentEditOfACallLimitedToASpaceMentioningAnOutsiderIsRefused() throws Exception {
+    ExoSocialActivity comment = mock(ExoSocialActivity.class);
+    when(comment.getParentId()).thenReturn(String.valueOf(ACTIVITY_ID));
+    when(activityManager.getActivity("40")).thenReturn(comment);
+    scopeSpaceId = SCOPE_SPACE_ID;
+
+    IllegalAccessException refused = assertThrows(IllegalAccessException.class,
+                                                  () -> tool.updateComment(40L, OUTSIDER_MENTION));
+    assertTrue(refused.getMessage().contains("'john'"), refused.getMessage());
+    verify(activityManager, never()).updateActivity(any(), anyBoolean());
+
+    updateCommentIgnoringTheAnswer(40L, MEMBER_MENTION);
+    verify(activityManager, times(1)).updateActivity(comment, true);
+
+    scopeSpaceId = null;
+    updateCommentIgnoringTheAnswer(40L, OUTSIDER_MENTION);
+    verify(activityManager, times(2)).updateActivity(comment, true);
+  }
+
+  /**
+   * Runs {@code update_comment} up to its save: the answer it builds after
+   * the save reads more than these mocks hold, so a failure there is left
+   * out, a refusal of the check is not.
+   *
+   * @param commentId the comment to change
+   * @param text its new text
+   * @throws IllegalAccessException when the check refuses the text
+   */
+  private void updateCommentIgnoringTheAnswer(long commentId, String text) throws IllegalAccessException {
+    try {
+      tool.updateComment(commentId, text);
+    } catch (IllegalAccessException e) {
+      throw e;
+    } catch (Exception e) {
+      // the answer, built after the save, is not under test here
+    }
+  }
+
+  /**
    * A comment is saved as the HTML its Markdown renders to, and Social reads
    * the mentions it notifies from that HTML, so the check reads them there
    * too: a mention in bold or in a code span, which the raw text hides from
