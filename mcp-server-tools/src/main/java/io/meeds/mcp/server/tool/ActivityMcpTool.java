@@ -90,6 +90,7 @@ import io.meeds.mcp.server.tool.model.AttachmentModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.mcp.server.tool.model.ViewablePage;
+import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.util.ActivityToolUtils;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
@@ -129,6 +130,9 @@ public class ActivityMcpTool implements McpToolPlugin {
 
   private static final String     SCOPE_UNREADABLE         =
                                                          "The space this call is limited to can't be read, so the text can't mention a user";
+
+  @Autowired
+  private PageTokenService        pageTokenService;
 
   @Autowired
   private ActivityManager         activityManager;
@@ -1397,8 +1401,10 @@ public class ActivityMcpTool implements McpToolPlugin {
   /**
    * Lists the users who liked an activity the caller may view. A guest caller
    * ({@code UserToolUtils#viewableBy}) gets only the likers they may view, the
-   * offset being a position in the list of likers and the page saying where
-   * the next one starts ({@code UserToolUtils#viewablePage}); for every
+   * offset being the next_offset of the previous page, an opaque value
+   * ({@link PageTokenService}) that holds a position in the list of likers,
+   * and the page giving the one of the next page
+   * ({@code UserToolUtils#viewablePage}); for every
    * caller, a liker who was deleted or disabled, or whose identity cannot be
    * read, is left out, and the limit counts only the likers the page lists.
    * An answer limited to a space, read by every member of that space, keeps
@@ -1411,9 +1417,11 @@ public class ActivityMcpTool implements McpToolPlugin {
    * call ({@link #getScopeSpaceId()} throws).
    */
   public UsersPageModel<UserModel> getActivityLikers(long activityId,
-                                           Integer offset,
+                                           String offset,
                                            Integer limit) throws IllegalAccessException, ObjectNotFoundException {
     org.exoplatform.services.security.Identity currentUserIdentity = getCurrentUserAclIdentity();
+    String list = "get_activity_likers:" + activityId;
+    int pageOffset = pageTokenService.positionOf(offset, currentUserIdentity.getUserId(), list);
     ExoSocialActivity activity = activityManager.getActivity(String.valueOf(activityId));
     if (activity == null) {
       throw new ObjectNotFoundException(ACTIVITY_NOT_FOUND.formatted(activityId));
@@ -1426,7 +1434,6 @@ public class ActivityMcpTool implements McpToolPlugin {
       return new UsersPageModel<>(Collections.emptyList(), null, false);
     } else {
       String currentUsername = currentUserIdentity.getUserId();
-      int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
       AtomicInteger checks = new AtomicInteger();
       Set<String> namesOnly = new HashSet<>();
       ViewablePage<Identity> page = UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
@@ -1455,7 +1462,8 @@ public class ActivityMcpTool implements McpToolPlugin {
                    .filter(Objects::nonNull)
                    .map(user -> namesOnly.contains(user.getUsername()) ? likesListEntry(user) : user)
                    .toList();
-      return new UsersPageModel<>(likers, page.nextOffset(), page.nextOffset() != null);
+      String next = pageTokenService.tokenOf(page.nextOffset(), currentUsername, list);
+      return new UsersPageModel<>(likers, next, next != null);
     }
   }
 

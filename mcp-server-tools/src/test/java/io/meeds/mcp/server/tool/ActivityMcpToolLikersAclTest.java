@@ -63,6 +63,8 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.service.PageTokenService;
+import io.meeds.mcp.server.tool.service.PageTokens;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.social.translation.service.TranslationService;
@@ -78,6 +80,10 @@ class ActivityMcpToolLikersAclTest {
   private static final long       ACTIVITY_ID     = 12L;
 
   private static final long       SPACE_ID        = 7L;
+
+  private static final String     LIST            = "get_activity_likers:" + ACTIVITY_ID;
+
+  private final PageTokenService  tokens          = PageTokens.create();
 
   private final ActivityManager   activityManager = mock(ActivityManager.class);
 
@@ -110,6 +116,7 @@ class ActivityMcpToolLikersAclTest {
     ReflectionTestUtils.setField(activityMcpTool, "portalConfigService", portalConfigService);
     ReflectionTestUtils.setField(activityMcpTool, "profilePropertyService", mock(ProfilePropertyService.class));
     ReflectionTestUtils.setField(activityMcpTool, "translationService", mock(TranslationService.class));
+    ReflectionTestUtils.setField(activityMcpTool, "pageTokenService", tokens);
     when(activityManager.getActivity(String.valueOf(ACTIVITY_ID))).thenReturn(activity);
     when(activityManager.isActivityViewable(eq(activity), any())).thenReturn(true);
     when(activity.getLikeIdentityIds()).thenReturn(new String[] { "1", "2", "3" });
@@ -149,8 +156,8 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      assertEquals(List.of("userc", "userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10)));
-      assertEquals(List.of("userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 2, 10)));
+      assertEquals(List.of("userc", "userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 10)));
+      assertEquals(List.of("userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, tokens.tokenOf(2, "guest", LIST), 10)));
     }
   }
 
@@ -162,7 +169,7 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      assertEquals(List.of("zoe", "userc", "userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10)));
+      assertEquals(List.of("zoe", "userc", "userd"), usernames(activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 10)));
     }
     verify(userAcl, never()).hasAccessPermission(anyString(), anyString(), any(Identity.class));
   }
@@ -190,9 +197,9 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 1);
+      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 1);
       assertEquals(List.of("zoe"), usernames(first));
-      assertEquals(4, first.nextOffset());
+      assertEquals(4, tokens.positionOf(first.nextOffset(), "internal", LIST));
       assertTrue(first.hasMore());
       UsersPageModel<UserModel> next = activityMcpTool.getActivityLikers(ACTIVITY_ID, first.nextOffset(), 1);
       assertEquals(List.of("userc"), usernames(next));
@@ -224,13 +231,32 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10);
+      UsersPageModel<UserModel> first = activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 10);
       assertTrue(first.users().isEmpty());
-      assertEquals(count - 1, first.nextOffset());
+      assertEquals(count - 1, tokens.positionOf(first.nextOffset(), "guest", LIST));
+      assertThrows(NumberFormatException.class, () -> Integer.parseInt(first.nextOffset()));
       assertTrue(first.hasMore());
       UsersPageModel<UserModel> next = activityMcpTool.getActivityLikers(ACTIVITY_ID, first.nextOffset(), 10);
       assertEquals(List.of(late), usernames(next));
       assertNull(next.nextOffset());
+    }
+  }
+
+  /**
+   * The offset is a value the likers of this activity gave this caller: a
+   * value given for another activity's likers, or a position written by
+   * hand, is refused with the text that says what to send. Mutants: the
+   * activity left out of the list's name, which opens the first; a plain
+   * number read as a position.
+   */
+  @Test
+  void getActivityLikersRefusesAnOffsetThisListDidNotGive() {
+    ConversationState.setCurrent(new ConversationState(guest));
+
+    for (String offset : List.of(tokens.tokenOf(2, "guest", "get_activity_likers:13"), "2")) {
+      assertEquals(PageTokenService.OFFSET_NOT_GIVEN,
+                   assertThrows(IllegalArgumentException.class,
+                                () -> activityMcpTool.getActivityLikers(ACTIVITY_ID, offset, 10)).getMessage());
     }
   }
 
@@ -258,7 +284,7 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, 0, 10);
+      UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, null, 10);
       assertEquals(List.of("zoe", "userc", "userd"), usernames(page));
       Set<String> likesListFields = Set.of("username",
                                            "first_name",
@@ -292,7 +318,7 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      assertEquals(List.of("userc", "userd"), usernames(tool.getActivityLikers(ACTIVITY_ID, 0, 10)));
+      assertEquals(List.of("userc", "userd"), usernames(tool.getActivityLikers(ACTIVITY_ID, null, 10)));
     }
   }
 
@@ -323,9 +349,9 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, 0, 10);
+      UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, null, 10);
       assertEquals(List.of("liker0", "liker1", "liker2", "liker3"), usernames(page));
-      assertEquals(4, page.nextOffset());
+      assertEquals(4, tokens.positionOf(page.nextOffset(), "internal", LIST));
     }
   }
 
@@ -340,7 +366,7 @@ class ActivityMcpToolLikersAclTest {
     try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class)) {
       mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenThrow(new IllegalStateException("refused identity"));
 
-      assertThrows(IllegalStateException.class, () -> activityMcpTool.getActivityLikers(ACTIVITY_ID, 0, 10));
+      assertThrows(IllegalStateException.class, () -> activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 10));
     }
   }
 
@@ -366,7 +392,8 @@ class ActivityMcpToolLikersAclTest {
                                 "userAcl",
                                 "portalConfigService",
                                 "profilePropertyService",
-                                "translationService")) {
+                                "translationService",
+                                "pageTokenService")) {
       ReflectionTestUtils.setField(tool, field, ReflectionTestUtils.getField(activityMcpTool, field));
     }
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);

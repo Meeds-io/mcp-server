@@ -30,8 +30,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  *
  * @param <T>        the type of the users' entries
  * @param users      the users of the page
- * @param nextOffset the offset the next page starts at, null when the list
- *                     has ended
+ * @param nextOffset the value to send as offset to read the next page,
+ *                     which tells nothing of where it starts, null when
+ *                     the list has ended
  * @param hasMore    whether a next page may hold more users
  */
 @JsonInclude(value = Include.NON_NULL)
@@ -39,7 +40,7 @@ public record UsersPageModel<T>(
                                 @JsonProperty("users")
                                 List<T> users,
                                 @JsonProperty("next_offset")
-                                Integer nextOffset,
+                                String nextOffset,
                                 @JsonProperty("has_more")
                                 boolean hasMore) {
 }

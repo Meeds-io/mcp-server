@@ -31,8 +31,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * may view.
  *
  * @param users      the page
- * @param nextOffset the offset the next page starts at, null when the list
- *                     has ended
+ * @param nextOffset the value to send as offset to read the next page,
+ *                     which tells nothing of where it starts, null when
+ *                     the list has ended
  * @param hasMore    whether a next page may hold more users
  * @param note       the note to add to the answer, null when no user was left
  *                     out for a member
@@ -42,7 +43,7 @@ public record SpaceUsersPageModel(
                                   @JsonProperty("users")
                                   List<UserModel> users,
                                   @JsonProperty("next_offset")
-                                  Integer nextOffset,
+                                  String nextOffset,
                                   @JsonProperty("has_more")
                                   boolean hasMore,
                                   @JsonProperty("note")
@@ -50,11 +51,12 @@ public record SpaceUsersPageModel(
 
   /**
    * @param users      the page
-   * @param nextOffset the offset the next page starts at, null when the list
-   *                     has ended
+   * @param nextOffset the value to send as offset to read the next page,
+   *                     which tells nothing of where it starts, null when
+   *                     the list has ended
    * @param note       the note, or null
    */
-  public SpaceUsersPageModel(List<UserModel> users, Integer nextOffset, String note) {
+  public SpaceUsersPageModel(List<UserModel> users, String nextOffset, String note) {
     this(users, nextOffset, nextOffset != null, note);
   }
 }
