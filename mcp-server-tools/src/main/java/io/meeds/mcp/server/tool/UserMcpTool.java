@@ -93,11 +93,13 @@ import lombok.SneakyThrows;
 public class UserMcpTool implements McpToolPlugin {
 
   /**
-   * The answer of an answer limited to a space for a profile some member of
-   * that space may not view, the PO's text (EXO-95671).
+   * The one answer, in an answer limited to a space, for a user who does not
+   * exist, is disabled or whom some member of that space may not view, so
+   * that the members reading it can't tell whether an account exists: the
+   * PO's text (EXO-95671).
    */
-  static final String             PROFILE_NOT_SHAREABLE_HERE =
-                                                             "I can't share this profile here, as not all space members have permission to view it. Ask me in a private conversation for more details.";
+  static final String             PERSON_NOT_SHAREABLE_HERE  =
+                                                             "I can't provide information about this person here. Ask me in a private conversation for more details.";
 
   /**
    * The profile setting of a user's phones, which Social's configuration may
@@ -170,13 +172,16 @@ public class UserMcpTool implements McpToolPlugin {
    * An answer limited to a space ({@link #getScopeSpaceId()}), which every
    * member of that space reads, gives the profile only when every member may
    * view it ({@code UserToolUtils#viewableByEveryReader}), and otherwise
-   * refuses with {@link #PROFILE_NOT_SHAREABLE_HERE}.
+   * refuses with {@link #PERSON_NOT_SHAREABLE_HERE}, the same answer as for a
+   * user that does not exist or is disabled. A guest caller's own refusal
+   * comes first.
    *
-   * @return the user, or null when no enabled user has this username and the
-   *         caller is not a guest
+   * @return the user, or null when no enabled user has this username, the
+   *         caller is not a guest and the answer is not limited to a space
    * @throws IllegalAccessException when the caller is a guest and no enabled
    *           user they may view has this username, or when the answer is
-   *           limited to a space some member of which may not view the user
+   *           limited to a space and no enabled user every member of it may
+   *           view has this username
    */
   public UserModel getUserByUsername(String username) throws IllegalAccessException {
     if (StringUtils.isBlank(username)) {
@@ -184,10 +189,10 @@ public class UserMcpTool implements McpToolPlugin {
     }
     Identity identity = identityManager.getOrCreateUserIdentity(username);
     checkGuestMayView(username, identity);
+    checkEveryReaderMayView(identity);
     if (identity == null || !identity.isEnable()) {
       return null;
     }
-    checkEveryReaderMayView(identity);
     return user(identity.getRemoteId());
   }
 
@@ -849,19 +854,23 @@ public class UserMcpTool implements McpToolPlugin {
   }
 
   /**
-   * Refuses, in an answer limited to a space, a user some member of that
-   * space may not view: a user who is a member passes with no check, and any
-   * other user is checked against each member, up to one VIEW check per
-   * member, stopping at the first one refused. An acting identity that cannot be read refuses
-   * the call ({@link #getScopeSpaceId()} throws).
+   * Refuses, in an answer limited to a space, a user who does not exist, is
+   * disabled or whom some member of that space may not view, with one answer
+   * for the three: a user who is a member passes with no check, and any other
+   * user is checked against each member, up to one VIEW check per member,
+   * stopping at the first one refused. An acting identity that cannot be read
+   * refuses the call ({@link #getScopeSpaceId()} throws).
    */
   private void checkEveryReaderMayView(Identity identity) throws IllegalAccessException {
     Long scopeSpaceId = getScopeSpaceId();
     if (scopeSpaceId != null) {
+      if (identity == null || !identity.isEnable()) {
+        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
+      }
       Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
       if (!UserToolUtils.viewableByEveryReader(userAcl, readersSpace == null ? null : readersSpace.getMembers(), new AtomicInteger())
                         .test(identity.getRemoteId())) {
-        throw new IllegalAccessException(PROFILE_NOT_SHAREABLE_HERE);
+        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
       }
     }
   }
