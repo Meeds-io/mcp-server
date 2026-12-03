@@ -67,4 +67,13 @@ public record ActivitySummaryModel(
                                    UserSummaryModel pinAuthor,
                                    UserSummaryModel author,
                                    SpaceSummaryModel space) {
+
+  /**
+   * @return how to read the item this post only announces, from its content
+   *         type and id; {@code null}, so left out, for any other post
+   */
+  @JsonProperty("read_with")
+  public String readWith() {
+    return ReferencedContentReader.readWith(referencedContentType, referencedContentId);
+  }
 }
