@@ -97,10 +97,10 @@ class UserMcpToolAclTest {
 
   private static final String                         USERB_CONNECTIONS      = "list_user_connections:userb";
 
-  private final PageTokenService                      tokens                 = PageTokens.create();
-
   private static final String                         DENIED                 =
                                                              "User '%s' isn't accessible by the current user: neither their details nor their profile page can be viewed.";
+
+  private final PageTokenService                      tokens                 = PageTokens.create();
 
   private final IdentityManager                       identityManager        = mock(IdentityManager.class);
 

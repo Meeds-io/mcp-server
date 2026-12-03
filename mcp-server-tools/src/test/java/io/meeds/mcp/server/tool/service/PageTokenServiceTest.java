@@ -34,8 +34,8 @@ import org.junit.jupiter.api.Test;
 
 import org.exoplatform.commons.api.settings.SettingValue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -97,8 +97,7 @@ class PageTokenServiceTest {
   void aValueNotGivenToThisCallerForThisListIsRefused() {
     PageTokenService tokens = PageTokens.create();
     String token = tokens.tokenOf(1050, "guest", LIST);
-    char last = token.charAt(token.length() - 1);
-    String changed = token.substring(0, token.length() - 1) + (last == 'A' ? 'B' : 'A');
+    String changed = (token.charAt(0) == 'A' ? 'B' : 'A') + token.substring(1);
 
     for (String[] call : new String[][] { { token, "other", LIST },
                                           { token, "guest", "list_user_connections:userb" },
@@ -153,8 +152,8 @@ class PageTokenServiceTest {
                                "get_activity_likers",
                                "list_users_of_space_by_role",
                                "get_space_members")) {
-      JsonNode offset = new ObjectMapper().readTree(definitions.get(tool).getInputSchema()).path("properties").path("offset");
-      assertEquals("string", offset.path("type").asText(), tool);
+      JsonNode offset = JsonMapper.builder().build().readTree(definitions.get(tool).getInputSchema()).path("properties").path("offset");
+      assertEquals("string", offset.path("type").asString(), tool);
       for (String bound : List.of("pattern", "enum", "minLength", "maxLength")) {
         assertFalse(offset.has(bound), tool + " " + bound);
       }
