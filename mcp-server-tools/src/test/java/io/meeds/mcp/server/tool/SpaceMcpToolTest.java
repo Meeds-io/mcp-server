@@ -134,7 +134,7 @@ class SpaceMcpToolTest extends IntegrationTestBase {
 
     SpaceUsersPageModel members = spaceMcpTool.listUsersOfSpaceByRole(space.getSpaceId(),
                                                                       SpaceRole.MEMBER,
-                                                                      0,
+                                                                      null,
                                                                       10);
 
     assertNotNull(members.users());
@@ -169,7 +169,7 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void getSpaceMembersIncludesManagerRole() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10).members();
+    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), null, 10).members();
 
     assertNotNull(members);
     assertTrue(members.stream()

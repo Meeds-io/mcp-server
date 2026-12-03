@@ -81,6 +81,7 @@ import io.meeds.mcp.server.tool.model.ProfileFieldVisibilityModel.ToggleableFiel
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.mcp.server.tool.model.ViewablePage;
+import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -138,6 +139,9 @@ public class UserMcpTool implements McpToolPlugin {
 
   @Autowired
   private UploadService           uploadService;
+
+  @Autowired
+  private PageTokenService        pageTokenService;
 
   public UserMcpTool(IdentityManager identityManager,
                      ProfilePropertyService profilePropertyService,
@@ -392,23 +396,26 @@ public class UserMcpTool implements McpToolPlugin {
    * Lists the connections of a user. A guest caller gets them only for a user
    * they may view, with the same answer as {@link #getUserByUsername} for a
    * user that does not exist, is disabled or is refused, and only the
-   * connections they may view. The offset is a position in the list of
-   * connections, and the page says where the next one starts: the connections
-   * are read by batches from the offset on, as far as
+   * connections they may view. The offset is the next_offset of the previous
+   * page, an opaque value ({@link PageTokenService}) that holds a position in
+   * the list of connections, and the page gives the one of the next page: the
+   * connections are read by batches from that position on, as far as
    * {@link UserToolUtils#viewablePage} needs.
    *
    * @throws IllegalAccessException when the caller is a guest and no enabled
    *           user they may view has this username
    */
   @SneakyThrows
-  public UsersPageModel<UserModel> listUserConnections(String username, Integer offset, Integer limit) {
+  public UsersPageModel<UserModel> listUserConnections(String username, String offset, Integer limit) {
     Identity identity = findIdentity(username);
     checkGuestMayView(username, identity);
     if (identity == null) {
       throw new IllegalArgumentException(USER_NOT_FOUND.formatted(username));
     }
+    String caller = getCurrentUserName();
+    String list = "list_user_connections:" + identity.getRemoteId();
+    int pageOffset = pageTokenService.positionOf(offset, caller, list);
     ListAccess<Identity> listAccess = relationshipManager.getConnections(identity);
-    int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
     int batch = UserAclPlugin.isGuest(getCurrentUserAclIdentity()) ? CONNECTIONS_BATCH : pageLimit + 1;
     AtomicInteger checks = new AtomicInteger();
@@ -422,9 +429,10 @@ public class UserMcpTool implements McpToolPlugin {
                                                viewableBy(userAcl, getCurrentUserAclIdentity(), checks),
                                                checks,
                                                pageLimit);
+    String next = pageTokenService.tokenOf(page.nextOffset(), caller, list);
     return new UsersPageModel<>(page.items().stream().map(Identity::getRemoteId).map(this::user).filter(Objects::nonNull).toList(),
-                                page.nextOffset(),
-                                page.nextOffset() != null);
+                                next,
+                                next != null);
   }
 
   /**
@@ -812,16 +820,20 @@ public class UserMcpTool implements McpToolPlugin {
 
   /**
    * Lists the online users. A guest caller gets only the users they may view.
-   * The offset is a position in the list of online users, and the page says
-   * where the next one starts ({@link UserToolUtils#viewablePage}).
+   * The offset is the next_offset of the previous page, an opaque value
+   * ({@link PageTokenService}) that holds a position in the list of online
+   * users, and the page gives the one of the next page
+   * ({@link UserToolUtils#viewablePage}).
    */
   @SuppressWarnings("deprecation") // UserStateModel.getLastActivity has no non-deprecated replacement yet
-  public UsersPageModel<OnlineStatusModel> listOnlineUsers(Integer offset, Integer limit) {
+  public UsersPageModel<OnlineStatusModel> listOnlineUsers(String offset, Integer limit) {
+    String caller = getCurrentUserName();
+    String list = "list_online_users";
+    int pageOffset = pageTokenService.positionOf(offset, caller, list);
     List<UserStateModel> online = userStateService.online();
     if (online == null) {
       return new UsersPageModel<>(Collections.emptyList(), null, false);
     }
-    int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     AtomicInteger checks = new AtomicInteger();
     ViewablePage<UserStateModel> page = viewablePage(online.subList(Math.min(pageOffset, online.size()), online.size()).iterator(),
                                                      pageOffset,
@@ -829,6 +841,7 @@ public class UserMcpTool implements McpToolPlugin {
                                                      viewableBy(userAcl, getCurrentUserAclIdentity(), checks),
                                                      checks,
                                                      clampLimit(limit, DEFAULT_LIMIT));
+    String next = pageTokenService.tokenOf(page.nextOffset(), caller, list);
     return new UsersPageModel<>(page.items()
                                     .stream()
                                     .map(state -> new OnlineStatusModel(state.getUserId(),
@@ -837,8 +850,8 @@ public class UserMcpTool implements McpToolPlugin {
                                                                         state.getLastActivity() <= 0 ? null
                                                                                                      : formatDate(state.getLastActivity())))
                                     .toList(),
-                                page.nextOffset(),
-                                page.nextOffset() != null);
+                                next,
+                                next != null);
   }
 
   /**

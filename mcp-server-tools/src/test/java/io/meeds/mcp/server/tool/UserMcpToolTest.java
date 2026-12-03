@@ -569,7 +569,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   void listOnlineUsersMapsService() {
     when(userStateService.online()).thenReturn(List.of(new UserStateModel("mary", 1000000000000L, "available")));
 
-    List<OnlineStatusModel> online = userMcpTool.listOnlineUsers(0, 10).users();
+    List<OnlineStatusModel> online = userMcpTool.listOnlineUsers(null, 10).users();
 
     assertNotNull(online);
     assertTrue(online.stream().anyMatch(o -> "mary".equals(o.username())));
