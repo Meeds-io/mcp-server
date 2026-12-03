@@ -410,10 +410,9 @@ public class UserMcpTool implements McpToolPlugin {
    * page, an opaque value ({@link PageTokenService}) that holds a position in
    * the list of connections, and the page gives the one of the next page: the
    * connections are read by batches from that position on, as far as
-   * {@link UserToolUtils#viewablePage} needs.
-   *
-   * @throws IllegalAccessException when the caller is a guest and no enabled
-   *           user they may view has this username
+   * {@link UserToolUtils#viewablePage} needs. It throws an
+   * {@link IllegalAccessException} when the caller is a guest and no enabled
+   * user they may view has this username.
    */
   @SneakyThrows
   public UsersPageModel<UserModel> listUserConnections(String username, String offset, Integer limit) {
