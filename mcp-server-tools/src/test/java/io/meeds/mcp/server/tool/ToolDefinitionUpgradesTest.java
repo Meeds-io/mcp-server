@@ -111,4 +111,27 @@ class ToolDefinitionUpgradesTest {
                "the categories text shipped before EXO-95724 is not replaced");
   }
 
+  /**
+   * The comment-edit tool's description, rewritten in the user's words with
+   * the read-first rule (EXO-96257: an edit asked about « my previous comment »
+   * found no tool), reaches every booted instance: the one-line text it
+   * shipped before is listed as replaced.
+   * Mutant: the digest changed.
+   */
+  @Test
+  void updateCommentReplacesTheOneLineTextItShippedBefore() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "update_comment".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "Update an existing activity's comment by its ID.";
+    String formerSchema = "{\"type\":\"object\",\"properties\":{\"activity_comment_id\":{\"type\":\"integer\"},"
+        + "\"comment\":{\"type\":\"string\"}},\"required\":[\"activity_comment_id\",\"comment\"]}";
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+               "the comment-edit text shipped before EXO-96257 is not replaced");
+  }
+
 }
