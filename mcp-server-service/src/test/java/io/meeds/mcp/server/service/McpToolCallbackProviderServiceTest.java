@@ -133,6 +133,8 @@ class McpToolCallbackProviderServiceTest {
 
   private static final String           TOOL_INPUT      = "{\"name\":\"Bob\"}";
 
+  private static final String           REFUSAL         = "A target isn't one of the space's own targets";
+
   @Mock
   private ApplicationContext            applicationContext;
 
@@ -1298,6 +1300,46 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * A tool's refusal that a Spring proxy wrapped, because the method threw a
+   * checked exception it doesn't declare, reaches the model as the refusal
+   * itself, with its own text, and is traced with it: never as the generic
+   * « check the allowed Tool input types » explanation (EXO-96257, night run
+   * 3 Dec, a content refusal).
+   * Mutant: the undeclared-exception wrapper left wrapped.
+   */
+  @Test
+  void call_undeclaredRefusalOfAProxiedTool_reachesTheModelAsItself() {// NOSONAR
+    ToolCallback uploadCallback = uploadCallback(new ProxyWrappedRefusalToolPlugin());
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
+
+    IllegalAccessException e = assertThrows(IllegalAccessException.class, () -> uploadCallback.call("{\"image_base64\":\"QQ==\"}"));
+
+    assertEquals(REFUSAL, e.getMessage());
+    verify(mcpToolApprovalService).traceToolExecution(org.mockito.ArgumentMatchers.argThat(execution -> execution != null
+        && execution.getToolExecutionType() == UserToolRequestType.TOOL_EXECUTION_ERROR
+        && ("Error: " + REFUSAL).equals(execution.getToolOutput())));
+  }
+
+  /**
+   * Every wrapper between the tool method and the callback is removed, nested
+   * in any order, and an exception that wraps nothing is kept.
+   * Mutants: one of the three wrappers not unwrapped; the loop stopping after
+   * one level.
+   */
+  @Test
+  void toolCause_unwrapsEveryWrapperToTheToolsOwnException() {// NOSONAR
+    IllegalAccessException refusal = new IllegalAccessException(REFUSAL);
+    Throwable wrapped = new org.springframework.ai.tool.execution.ToolExecutionException(null,
+                                                                                        new java.lang.reflect.InvocationTargetException(new java.lang.reflect.UndeclaredThrowableException(refusal)));
+
+    assertSame(refusal, McpToolCallbackProviderService.MethodToolCallbackWrapper.toolCause(wrapped));
+    assertSame(refusal, McpToolCallbackProviderService.MethodToolCallbackWrapper.toolCause(refusal));
+    java.lang.reflect.UndeclaredThrowableException empty = new java.lang.reflect.UndeclaredThrowableException(null);
+    assertSame(empty, McpToolCallbackProviderService.MethodToolCallbackWrapper.toolCause(empty));
+  }
+
+  /**
    * Builds the callback of an upload tool that requires approval.
    *
    * @param plugin the upload tool
@@ -1603,6 +1645,20 @@ class McpToolCallbackProviderServiceTest {
     }
 
     public record Image(String name) {
+    }
+
+  }
+
+  public static class ProxyWrappedRefusalToolPlugin implements McpToolPlugin {
+
+    /**
+     * Throws a refusal as a Spring proxy delivers an undeclared checked one.
+     *
+     * @param imageBase64 ignored
+     * @return never
+     */
+    public String upload(String imageBase64) {
+      throw new java.lang.reflect.UndeclaredThrowableException(new IllegalAccessException(REFUSAL));
     }
 
   }

@@ -106,7 +106,8 @@ class ToolDefinitionSpaceScopeTest {
                                                                  "attach_image_to_activity",
                                                                  "remove_image_from_activity",
                                                                  "attach_image_to_comment",
-                                                                 "remove_image_from_comment");
+                                                                 "remove_image_from_comment",
+                                                                 "update_comment");
 
   /**
    * The object tools that take a comment, by the argument holding it: the
@@ -122,13 +123,9 @@ class ToolDefinitionSpaceScopeTest {
                                                                   "attach_image_to_comment",
                                                                   "comment_id",
                                                                   "remove_image_from_comment",
-                                                                  "comment_id");
-
-  /**
-   * Writes held back until their tool checks who may change the object: today
-   * {@code update_comment} lets any member's comment be edited (EXO-91313).
-   */
-  private static final Set<String> HELD_BACK            = Set.of("update_comment");
+                                                                  "comment_id",
+                                                                  "update_comment",
+                                                                  "activity_comment_id");
 
   /**
    * The image writes: under a space scope their bytes come from the call or
@@ -304,7 +301,8 @@ class ToolDefinitionSpaceScopeTest {
    * digital worker to make it for them (EXO-91405), as the role table of
    * the eXIP sets it: a manager's for every {@code space_admin} write, a
    * redactor's for posting, an editor's of the very post for changing an
-   * existing one, a member's for commenting and liking. No read declares one.
+   * existing one, a member's for commenting and liking, and an editor's of
+   * the very comment for changing a comment. No read declares one.
    * Mutants: a role dropped from a write (it then defaults to manager),
    * another role on a post, a change of a post or a comment, a role other than
    * manager on a space_admin write.
@@ -319,7 +317,8 @@ class ToolDefinitionSpaceScopeTest {
     Set.of("update_activity",
            "attach_image_to_activity",
            "remove_image_from_activity",
-           "publish_scheduled_activity_now")
+           "publish_scheduled_activity_now",
+           "update_comment")
        .forEach(name -> expected.put(name, SpaceScopeDeclaration.SPACE_ROLE_EDITOR));
     Set.of("create_activity_comment",
            "create_activity_comment_with_image",
@@ -444,25 +443,12 @@ class ToolDefinitionSpaceScopeTest {
   }
 
   /**
-   * A write held back stays undeclared until its tool checks who may change
-   * the object. Mutant: {@code update_comment} declared.
-   */
-  @Test
-  void heldBackWritesStayUndeclared() {
-    URL url = getClass().getClassLoader().getResource("ai-tool-definitions.json");
-    List<SimpleToolDefinition> shipped = McpToolUtils.parseToolDefinitions(url);
-
-    assertThat(shipped).extracting(SimpleToolDefinition::getName).containsAll(HELD_BACK);
-    shipped.stream()
-           .filter(tool -> HELD_BACK.contains(tool.getName()))
-           .forEach(tool -> assertThat(tool.getSpaceScope()).as(tool.getName()).isNull());
-  }
-
-  /**
    * The shipped comment and sub-space declarations, run through the server's
    * check under a space scope with the comment resolver answering: a comment
    * of the space passes and one of another space is refused; an approved
-   * image write naming an attachment is refused by name; the sub-spaces list
+   * image write naming an attachment is refused by name; a comment edit of
+   * the space passes, one of another space or with another argument is
+   * refused; the sub-spaces list
    * reads the scope's space when it names none, and another parent is
    * refused. Mutants: the comment tools declared with the activity resolver;
    * {@code attachment_object_id} accepted; {@code when_absent} dropped from
@@ -499,6 +485,18 @@ class ToolDefinitionSpaceScopeTest {
     assertThatThrownBy(() -> service.enforce("attach_image_to_comment",
                                              shipped.get("attach_image_to_comment"),
                                              "{\"comment_id\":21,\"attachment_object_type\":\"activity\",\"attachment_object_id\":\"9\"}",
+                                             proposal)).isInstanceOf(SpaceScopeRefusedException.class)
+                                                       .hasMessageContaining("accepts only the arguments");
+    String commentEdit = "{\"activity_comment_id\":21,\"comment\":\"Fixed\"}";
+    assertThat(service.enforce("update_comment", shipped.get("update_comment"), commentEdit, proposal)).isSameAs(commentEdit);
+    assertThatThrownBy(() -> service.enforce("update_comment",
+                                             shipped.get("update_comment"),
+                                             "{\"activity_comment_id\":22,\"comment\":\"Fixed\"}",
+                                             proposal)).isInstanceOf(SpaceScopeRefusedException.class)
+                                                       .hasMessageContaining("isn't one of them");
+    assertThatThrownBy(() -> service.enforce("update_comment",
+                                             shipped.get("update_comment"),
+                                             "{\"activity_comment_id\":21,\"comment\":\"Fixed\",\"activity_id\":7}",
                                              proposal)).isInstanceOf(SpaceScopeRefusedException.class)
                                                        .hasMessageContaining("accepts only the arguments");
     assertThat(service.enforce("list_sub_spaces", shipped.get("list_sub_spaces"), "{}", mention))

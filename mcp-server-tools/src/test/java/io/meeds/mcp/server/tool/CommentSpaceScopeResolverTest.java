@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -31,8 +32,11 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.ActivityManager;
+import org.exoplatform.social.core.manager.IdentityManager;
 
 import io.meeds.mcp.server.tool.plugin.CommentSpaceScopeResolver;
 
@@ -44,6 +48,12 @@ class CommentSpaceScopeResolverTest {
 
   @Mock
   private ActivityManager           activityManager;
+
+  @Mock
+  private IdentityManager           identityManager;
+
+  @Mock
+  private UserACL                   userAcl;
 
   @InjectMocks
   private CommentSpaceScopeResolver resolver;
@@ -118,6 +128,60 @@ class CommentSpaceScopeResolverTest {
     assertThat(resolver.spaceOf("16")).isNull();
     assertThat(resolver.spaceOf("17")).isNull();
     verify(activityManager, never()).getActivity((String) null);
+  }
+
+  /**
+   * A person may have a comment changed for them only when social lets them
+   * edit it in person ({@code ActivityManager#isActivityEditable}, by default
+   * its author): another member's comment, a post, a missing comment, a
+   * failing lookup and a deleted, disabled or unknown person are refused.
+   * Mutants: the edit check dropped; the comment check dropped; the person
+   * checks dropped; the exception let through.
+   */
+  @Test
+  void canEditIsSocialsEditRuleForThePerson() {
+    org.exoplatform.services.security.Identity annaAcl = mock(org.exoplatform.services.security.Identity.class);
+    org.exoplatform.services.security.Identity paulAcl = mock(org.exoplatform.services.security.Identity.class);
+    ExoSocialActivity comment = activity(true, null, "7");
+    ExoSocialActivity post = activity(false, "12", null);
+    lenient().when(activityManager.isActivityEditable(any(), any())).thenReturn(true);
+    lenient().when(activityManager.isActivityEditable(comment, paulAcl)).thenReturn(false);
+    lenient().when(activityManager.getActivity("21")).thenReturn(comment);
+    lenient().when(activityManager.getActivity("7")).thenReturn(post);
+    lenient().when(activityManager.getActivity("4")).thenThrow(new IllegalStateException("database down"));
+    Identity active = person(false, true);
+    Identity deleted = person(true, true);
+    Identity disabled = person(false, false);
+    lenient().when(identityManager.getOrCreateUserIdentity(any())).thenReturn(active);
+    lenient().when(identityManager.getOrCreateUserIdentity("gone")).thenReturn(deleted);
+    lenient().when(identityManager.getOrCreateUserIdentity("off")).thenReturn(disabled);
+    lenient().when(identityManager.getOrCreateUserIdentity("ghost")).thenReturn(null);
+    lenient().when(userAcl.getUserIdentity(any())).thenReturn(annaAcl);
+    lenient().when(userAcl.getUserIdentity("paul")).thenReturn(paulAcl);
+    lenient().when(userAcl.getUserIdentity("noacl")).thenReturn(null);
+
+    assertThat(resolver.canEdit("21", "anna")).isTrue();
+    assertThat(resolver.canEdit("21", "paul")).as("social says no").isFalse();
+    assertThat(resolver.canEdit("7", "anna")).as("a post").isFalse();
+    assertThat(resolver.canEdit("3", "anna")).as("a missing comment").isFalse();
+    assertThat(resolver.canEdit("4", "anna")).as("a failing lookup").isFalse();
+    assertThat(resolver.canEdit("21", "gone")).as("a deleted person").isFalse();
+    assertThat(resolver.canEdit("21", "off")).as("a disabled person").isFalse();
+    assertThat(resolver.canEdit("21", "ghost")).as("an unknown person").isFalse();
+    assertThat(resolver.canEdit("21", "noacl")).as("no ACL identity").isFalse();
+    assertThat(resolver.canEdit("21", " ")).as("no person").isFalse();
+  }
+
+  /**
+   * @param deleted whether the identity is deleted
+   * @param enabled whether it is enabled
+   * @return a mocked user identity
+   */
+  private static Identity person(boolean deleted, boolean enabled) {
+    Identity identity = mock(Identity.class);
+    lenient().when(identity.isDeleted()).thenReturn(deleted);
+    lenient().when(identity.isEnable()).thenReturn(enabled);
+    return identity;
   }
 
   /**
