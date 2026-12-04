@@ -22,6 +22,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import io.meeds.mcp.server.tool.util.ReferencedContentReader;
+
 @JsonInclude(value = Include.NON_EMPTY)
 public record ActivityModel(
                             @JsonProperty("activity_id")
