@@ -962,17 +962,20 @@
     },
     {
       "name": "update_comment",
+      "space_scope": { "object_arg": "activity_comment_id", "resolver": "comment", "allowed_args": ["comment"], "space_role": "editor" },
       "icon": "fa-stream",
       "title": "Update an activity comment",
-      "description": "Update an existing activity's comment by its ID.",
+      "description": "Edit a comment already posted under an activity (Also Known As 'post'): change, correct, reword or replace its text, for example when the user asks to fix a figure in their previous comment. The comment's whole text is replaced by 'comment'; the comment keeps its place in the discussion. First read the discussion with `get_activity_comments` (or the comment with `get_activity_comment`) to find the comment and its current text, then pass the `activity_comment_id` read there, never a guessed one, and the full new text with only the requested change applied.",
       "input_schema": {
         "type": "object",
         "properties": {
           "activity_comment_id": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Id of the comment to edit, as read with get_activity_comments or get_activity_comment."
           },
           "comment": {
-            "type": "string"
+            "type": "string",
+            "description": "The comment's full new text: its current text with the requested change applied."
           }
         },
         "required": [

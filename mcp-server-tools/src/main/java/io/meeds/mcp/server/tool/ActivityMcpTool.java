@@ -1323,13 +1323,16 @@ public class ActivityMcpTool implements McpToolPlugin {
    * would keep showing that member as its author. The new text is rendered
    * from Markdown to HTML exactly as {@link #createActivityComment} renders
    * it, with the same "already HTML" markers left untouched; the previous
-   * text is kept in the {@code original_comment} template parameter.
+   * text is kept in the {@code original_comment} template parameter. In a
+   * call limited to a space, every user the rendered new text mentions must
+   * be a member or a super manager of that space, as for a new comment.
    *
    * @param activityCommentId identifier of the comment to update
    * @param comment           new comment text, Markdown or HTML
    * @return the updated comment
    * @throws IllegalAccessException  when the current user can't edit the
-   *                                 comment
+   *                                 comment, or the new text mentions a user
+   *                                 outside the space the call is limited to
    * @throws ObjectNotFoundException when the comment doesn't exist
    */
   public ActivityCommentModel updateComment(long activityCommentId, String comment) throws IllegalAccessException,
@@ -1343,6 +1346,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (StringUtils.isBlank(commentActivity.getParentId())) {
       throw new IllegalStateException("Activity %s isn't a comment".formatted(activityCommentId));
     }
+    checkScopeSpaceMembers(() -> mentionedUsers(comment));
     if (commentActivity.getTemplateParams() == null) {
       commentActivity.setTemplateParams(new HashMap<>());
     } else {
