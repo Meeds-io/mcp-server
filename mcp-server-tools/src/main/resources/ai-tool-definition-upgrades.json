@@ -12,6 +12,12 @@
       "replaced_definitions": [
         "c6663e49d2b9a4c45727c29520254798ea699a2515adfb093650fad2675fa695"
       ]
+    },
+    {
+      "name": "update_comment",
+      "replaced_definitions": [
+        "0e377d3ef41b7093457e749cedcfcc07a360225771325a1c8e822bb65ec01678"
+      ]
     }
   ]
 }
