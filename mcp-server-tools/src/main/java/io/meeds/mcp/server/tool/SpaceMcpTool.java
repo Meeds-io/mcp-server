@@ -671,7 +671,10 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   /**
    * Lists the members who joined the space on or after a date, the most
-   * recent first, each with the date they joined.
+   * recent first, each with the date they joined. Social's page holds only
+   * enabled user identities, the members {@code toUserModel} describes, so
+   * the page is not shortened: a member is left out only when disabled
+   * between the two reads.
    *
    * @param space the space
    * @param since the earliest join date kept
