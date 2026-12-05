@@ -2243,7 +2243,7 @@
       "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["offset", "limit", "joined_since"] },
       "icon": "fa-users",
       "title": "Get space members with roles",
-      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). With joined_since, list instead the members who joined the space on or after that date, the most recent first, each with joined_date, the date they joined; only a user who manages the space may ask for it, anyone else is refused. In a run limited to a space (a thread reply, a scheduled task), whose answer every member of the space reads, joined_since answers only joined_count, how many members joined, never who nor when.",
+      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). With joined_since, list instead the members who joined the space on or after that date, the most recent first, each with joined_date, the date they joined; only a user who manages the space may ask for it, anyone else is refused. In a run limited to a space (a thread reply, a scheduled task), whose answer every member of the space reads, joined_since answers one empty entry per member who joined: how many joined, never who nor when.",
       "input_schema": {
         "type": "object",
         "properties": {

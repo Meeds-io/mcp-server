@@ -74,7 +74,6 @@ import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
-import io.meeds.mcp.server.tool.model.SpaceMembersJoinedCountModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
@@ -635,7 +634,9 @@ public class SpaceMcpTool implements McpToolPlugin {
    * with the date they joined: only to a user who may manage the space, the
    * only users social shows these dates to. A call limited to a space (a
    * thread reply, a scheduled run) answers where every member of the space
-   * reads it, so it gets only how many members joined, never who nor when.
+   * reads it, so it gets one empty entry per member who joined: how many
+   * joined, never who nor when. The answer stays a list, so that every caller
+   * keeps the {@code fields} projection the server offers on list tools.
    *
    * @param spaceId the space
    * @param offset the index of the first member, 0 by default
@@ -643,13 +644,13 @@ public class SpaceMcpTool implements McpToolPlugin {
    * @param joinedSince an ISO-8601 date (the start of that day in the user's
    *          time zone) or date-time, or blank for every member
    * @return the members, with their roles, and their join date when one was
-   *         asked; with a join date in a call limited to a space, a
-   *         {@link SpaceMembersJoinedCountModel}
+   *         asked; with a join date in a call limited to a space, one empty
+   *         entry per member who joined
    * @throws ObjectNotFoundException when the space doesn't exist
    * @throws IllegalAccessException when the user can't view the hidden space,
    *           or asks for the join dates of a space they can't manage
    */
-  public Object getSpaceMembers(long spaceId,
+  public List<SpaceMemberModel> getSpaceMembers(long spaceId,
                                                 Integer offset,
                                                 Integer limit,
                                                 String joinedSince) throws ObjectNotFoundException, IllegalAccessException {
@@ -720,15 +721,15 @@ public class SpaceMcpTool implements McpToolPlugin {
    * @param space the space
    * @param since the earliest join date kept
    * @param currentUsername the user who asks
-   * @return how many members joined since the date
+   * @return one empty entry per member who joined since the date
    * @throws IllegalAccessException when the user can't manage the space
    */
-  private SpaceMembersJoinedCountModel countSpaceMembersJoinedSince(Space space,
-                                                                   Instant since,
-                                                                   String currentUsername) throws IllegalAccessException {
+  private List<SpaceMemberModel> countSpaceMembersJoinedSince(Space space,
+                                                              Instant since,
+                                                              String currentUsername) throws IllegalAccessException {
     checkCanReadJoinDates(space, currentUsername);
-    return new SpaceMembersJoinedCountModel(spaceService.getSpaceMembersJoinedSince(Long.parseLong(space.getId()), since, 0, 0)
-                                                        .size());
+    int joined = spaceService.getSpaceMembersJoinedSince(Long.parseLong(space.getId()), since, 0, 0).size();
+    return Collections.nCopies(joined, new SpaceMemberModel(null, null));
   }
 
   /**

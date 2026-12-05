@@ -62,7 +62,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
-import io.meeds.mcp.server.tool.model.SpaceMembersJoinedCountModel;
+import io.meeds.mcp.server.tool.model.SpaceMemberModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -649,10 +649,10 @@ class SpaceMcpToolAclTest {
 
   /**
    * A call limited to a space answers where every member of the space reads
-   * it, so a manager's join-date question gets only how many members joined:
-   * no user, no date, whatever page was asked. Mutants: the scope check
-   * removed (the members and their dates come back); the count read from one
-   * page only.
+   * it, so a manager's join-date question gets one empty entry per member who
+   * joined: no user, no role, no date, whatever page was asked. Mutants: the
+   * scope check removed (the members and their dates come back); the count
+   * read from one page only.
    */
   @Test
   void spaceMembersJoinedSinceUnderASpaceScopeIsOnlyACount() {
@@ -664,9 +664,13 @@ class SpaceMcpToolAclTest {
     joined.put("third", Instant.parse("2026-12-01T10:00:00Z"));
     when(spaceService.getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T00:00:00Z"), 0, 0)).thenReturn(joined);
 
-    Object answer = assertDoesNotThrow(() -> toolLimitedTo(SPACE_ID).getSpaceMembers(SPACE_ID, 0, 1, "2026-12-01T00:00:00Z"));
+    List<SpaceMemberModel> answer = assertDoesNotThrow(() -> toolLimitedTo(SPACE_ID).getSpaceMembers(SPACE_ID,
+                                                                                                    0,
+                                                                                                    1,
+                                                                                                    "2026-12-01T00:00:00Z"));
 
-    assertEquals(new SpaceMembersJoinedCountModel(3), answer);
+    assertEquals(3, answer.size());
+    assertTrue(answer.stream().allMatch(m -> m.user() == null && m.roles() == null && m.joinedDate() == null));
   }
 
 }

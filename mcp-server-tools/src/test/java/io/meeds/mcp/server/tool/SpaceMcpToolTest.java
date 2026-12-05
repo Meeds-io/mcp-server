@@ -268,9 +268,8 @@ class SpaceMcpToolTest extends IntegrationTestBase {
    * @return the first ten members the tool lists, outside any space scope
    * @throws Exception when the tool refuses the call
    */
-  @SuppressWarnings("unchecked")
   private List<SpaceMemberModel> members(long spaceId, String joinedSince) throws Exception {
-    return (List<SpaceMemberModel>) spaceMcpTool.getSpaceMembers(spaceId, 0, 10, joinedSince);
+    return spaceMcpTool.getSpaceMembers(spaceId, 0, 10, joinedSince);
   }
 
   @Test
