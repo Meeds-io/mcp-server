@@ -74,6 +74,7 @@ import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
+import io.meeds.mcp.server.tool.model.SpaceMembersJoinedCountModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
@@ -632,7 +633,9 @@ public class SpaceMcpTool implements McpToolPlugin {
    * Lists the members of a space with their roles. With a join date, lists
    * instead the members who joined on or after it, the most recent first, each
    * with the date they joined: only to a user who may manage the space, the
-   * only users social shows these dates to.
+   * only users social shows these dates to. A call limited to a space (a
+   * thread reply, a scheduled run) answers where every member of the space
+   * reads it, so it gets only how many members joined, never who nor when.
    *
    * @param spaceId the space
    * @param offset the index of the first member, 0 by default
@@ -640,12 +643,13 @@ public class SpaceMcpTool implements McpToolPlugin {
    * @param joinedSince an ISO-8601 date (the start of that day in the user's
    *          time zone) or date-time, or blank for every member
    * @return the members, with their roles, and their join date when one was
-   *         asked
+   *         asked; with a join date in a call limited to a space, a
+   *         {@link SpaceMembersJoinedCountModel}
    * @throws ObjectNotFoundException when the space doesn't exist
    * @throws IllegalAccessException when the user can't view the hidden space,
    *           or asks for the join dates of a space they can't manage
    */
-  public List<SpaceMemberModel> getSpaceMembers(long spaceId,
+  public Object getSpaceMembers(long spaceId,
                                                 Integer offset,
                                                 Integer limit,
                                                 String joinedSince) throws ObjectNotFoundException, IllegalAccessException {
@@ -655,7 +659,11 @@ public class SpaceMcpTool implements McpToolPlugin {
       throw new IllegalAccessException("You can't view members of space '%s'.".formatted(spaceId));
     }
     if (StringUtils.isNotBlank(joinedSince)) {
-      return getSpaceMembersJoinedSince(space, parseJoinedSince(joinedSince), offset, limit, currentUsername);
+      Instant since = parseJoinedSince(joinedSince);
+      if (getScopeSpaceId() != null) {
+        return countSpaceMembersJoinedSince(space, since, currentUsername);
+      }
+      return getSpaceMembersJoinedSince(space, since, offset, limit, currentUsername);
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
@@ -689,10 +697,7 @@ public class SpaceMcpTool implements McpToolPlugin {
                                                             Integer offset,
                                                             Integer limit,
                                                             String currentUsername) throws IllegalAccessException {
-    if (!spaceService.canManageSpace(space, currentUsername)) {
-      throw new IllegalAccessException(("Only a manager of space '%s' may read when its members joined: "
-          + "call again without joined_since.").formatted(space.getId()));
-    }
+    checkCanReadJoinDates(space, currentUsername);
     long spaceId = Long.parseLong(space.getId());
     return spaceService.getSpaceMembersJoinedSince(spaceId,
                                                    since,
@@ -705,6 +710,40 @@ public class SpaceMcpTool implements McpToolPlugin {
                                                            McpToolUtils.formatDate(member.getValue().toEpochMilli())))
                        .filter(m -> m.user() != null)
                        .toList();
+  }
+
+  /**
+   * Counts the members who joined the space on or after a date, for a call
+   * whose answer every member of the space reads: neither who joined nor when
+   * leaves this method.
+   *
+   * @param space the space
+   * @param since the earliest join date kept
+   * @param currentUsername the user who asks
+   * @return how many members joined since the date
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private SpaceMembersJoinedCountModel countSpaceMembersJoinedSince(Space space,
+                                                                   Instant since,
+                                                                   String currentUsername) throws IllegalAccessException {
+    checkCanReadJoinDates(space, currentUsername);
+    return new SpaceMembersJoinedCountModel(spaceService.getSpaceMembersJoinedSince(Long.parseLong(space.getId()), since, 0, 0)
+                                                        .size());
+  }
+
+  /**
+   * Refuses the join dates of a space's members to a user who can't manage
+   * the space, as social does.
+   *
+   * @param space the space
+   * @param currentUsername the user who asks
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private void checkCanReadJoinDates(Space space, String currentUsername) throws IllegalAccessException {
+    if (!spaceService.canManageSpace(space, currentUsername)) {
+      throw new IllegalAccessException(("Only a manager of space '%s' may read when its members joined: "
+          + "call again without joined_since.").formatted(space.getId()));
+    }
   }
 
   /**

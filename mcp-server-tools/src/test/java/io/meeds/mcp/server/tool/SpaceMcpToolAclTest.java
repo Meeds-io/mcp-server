@@ -41,6 +41,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -61,6 +62,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
+import io.meeds.mcp.server.tool.model.SpaceMembersJoinedCountModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -617,24 +619,54 @@ class SpaceMcpToolAclTest {
   /**
    * The join dates of a space's members are read only by a user who may
    * manage the space, the only users social shows them to: anyone else is
-   * refused and nothing is read; a manager's unreadable date is refused with
-   * the forms to send. Mutants: the manager check removed; the refusal turned
-   * into an empty list.
+   * refused and nothing is read, in a call limited to the space or not; a
+   * manager's unreadable date is refused with the argument to fix. Mutants:
+   * the manager check removed from either path; the refusal turned into an
+   * empty answer.
    */
   @Test
   void spaceMembersJoinedSinceIsAManagersRead() {
     space.setVisibility(Space.PRIVATE);
     when(spaceService.canManageSpace(space, USERNAME)).thenReturn(false);
 
-    IllegalAccessException refused = assertThrows(IllegalAccessException.class,
-                                                  () -> spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10, "2026-12-01T00:00:00Z"));
-    assertTrue(refused.getMessage().contains("joined_since"));
+    for (Long scope : new Long[] { null, SPACE_ID }) {
+      SpaceMcpTool tool = toolLimitedTo(scope);
+      IllegalAccessException refused = assertThrows(IllegalAccessException.class,
+                                                    () -> tool.getSpaceMembers(SPACE_ID, 0, 10, "2026-12-01T00:00:00Z"));
+      assertTrue(refused.getMessage().contains("joined_since"));
+    }
     verify(spaceService, never()).getSpaceMembersJoinedSince(anyLong(), any(), anyInt(), anyInt());
 
     when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
+    SpaceMcpTool tool = toolLimitedTo(null);
+    IllegalArgumentException unreadable = assertThrows(IllegalArgumentException.class,
+                                                       () -> tool.getSpaceMembers(SPACE_ID, 0, 10, "last monday"));
+    assertTrue(unreadable.getMessage().contains("joined_since"));
     when(spaceService.getSpaceMembersJoinedSince(eq(SPACE_ID), any(), anyInt(), anyInt())).thenReturn(Map.of());
-    assertTrue(assertDoesNotThrow(() -> spaceMcpTool.getSpaceMembers(SPACE_ID, 2, 5, "2026-12-01T09:00+01:00")).isEmpty());
+    assertEquals(List.of(), assertDoesNotThrow(() -> tool.getSpaceMembers(SPACE_ID, 2, 5, "2026-12-01T09:00+01:00")));
     verify(spaceService).getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T08:00:00Z"), 2, 5);
+  }
+
+  /**
+   * A call limited to a space answers where every member of the space reads
+   * it, so a manager's join-date question gets only how many members joined:
+   * no user, no date, whatever page was asked. Mutants: the scope check
+   * removed (the members and their dates come back); the count read from one
+   * page only.
+   */
+  @Test
+  void spaceMembersJoinedSinceUnderASpaceScopeIsOnlyACount() {
+    space.setVisibility(Space.PRIVATE);
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
+    Map<String, Instant> joined = new LinkedHashMap<>();
+    joined.put("newcomer", Instant.parse("2026-12-03T10:00:00Z"));
+    joined.put("other", Instant.parse("2026-12-02T10:00:00Z"));
+    joined.put("third", Instant.parse("2026-12-01T10:00:00Z"));
+    when(spaceService.getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T00:00:00Z"), 0, 0)).thenReturn(joined);
+
+    Object answer = assertDoesNotThrow(() -> toolLimitedTo(SPACE_ID).getSpaceMembers(SPACE_ID, 0, 1, "2026-12-01T00:00:00Z"));
+
+    assertEquals(new SpaceMembersJoinedCountModel(3), answer);
   }
 
 }

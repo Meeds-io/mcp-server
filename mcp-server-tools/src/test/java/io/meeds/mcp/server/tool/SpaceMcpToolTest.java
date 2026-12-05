@@ -236,7 +236,7 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void getSpaceMembersIncludesManagerRole() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, null);
+    List<SpaceMemberModel> members = members(space.getSpaceId(), null);
 
     assertNotNull(members);
     assertTrue(members.stream()
@@ -253,13 +253,24 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void getSpaceMembersJoinedSinceListsTheCreatorWithTheDateTheyJoined() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<SpaceMemberModel> joined = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, "2000-01-01");
+    List<SpaceMemberModel> joined = members(space.getSpaceId(), "2000-01-01");
 
     SpaceMemberModel creator = joined.stream().filter(m -> USERNAME.equals(m.user().getUsername())).findFirst().orElseThrow();
     assertNotNull(creator.joinedDate());
     assertTrue(creator.roles().contains(SpaceRole.MANAGER));
-    assertTrue(spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, "2999-01-01").isEmpty());
-    assertTrue(spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, null).stream().allMatch(m -> m.joinedDate() == null));
+    assertTrue(members(space.getSpaceId(), "2999-01-01").isEmpty());
+    assertTrue(members(space.getSpaceId(), null).stream().allMatch(m -> m.joinedDate() == null));
+  }
+
+  /**
+   * @param spaceId the space
+   * @param joinedSince the join date asked, null for none
+   * @return the first ten members the tool lists, outside any space scope
+   * @throws Exception when the tool refuses the call
+   */
+  @SuppressWarnings("unchecked")
+  private List<SpaceMemberModel> members(long spaceId, String joinedSince) throws Exception {
+    return (List<SpaceMemberModel>) spaceMcpTool.getSpaceMembers(spaceId, 0, 10, joinedSince);
   }
 
   @Test
