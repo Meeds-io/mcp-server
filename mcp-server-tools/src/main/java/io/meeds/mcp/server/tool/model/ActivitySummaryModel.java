@@ -22,6 +22,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import io.meeds.mcp.server.tool.util.ReferencedContentReader;
+
 /**
  * An activity as an item of a list of activities: the fields of
  * {@link ActivityModel}, with its author, the author of its pin and its space
@@ -67,4 +69,13 @@ public record ActivitySummaryModel(
                                    UserSummaryModel pinAuthor,
                                    UserSummaryModel author,
                                    SpaceSummaryModel space) {
+
+  /**
+   * @return how to read the item this post only announces, from its content
+   *         type and id; {@code null}, so left out, for any other post
+   */
+  @JsonProperty("read_with")
+  public String readWith() {
+    return ReferencedContentReader.readWith(referencedContentType, referencedContentId);
+  }
 }
