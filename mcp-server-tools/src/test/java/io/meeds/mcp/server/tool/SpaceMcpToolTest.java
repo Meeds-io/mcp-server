@@ -236,11 +236,30 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void getSpaceMembersIncludesManagerRole() throws Exception {
     SpaceModel space = createTestSpace();
 
-    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10);
+    List<SpaceMemberModel> members = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, null);
 
     assertNotNull(members);
     assertTrue(members.stream()
                       .anyMatch(m -> USERNAME.equals(m.user().getUsername()) && m.roles().contains(SpaceRole.MANAGER)));
+  }
+
+  /**
+   * The space's creator, its manager, reads the members who joined since a
+   * date through the real social storage: the creator is listed with the date
+   * they joined, and nobody is listed after it. The members without a date
+   * carry none.
+   */
+  @Test
+  void getSpaceMembersJoinedSinceListsTheCreatorWithTheDateTheyJoined() throws Exception {
+    SpaceModel space = createTestSpace();
+
+    List<SpaceMemberModel> joined = spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, "2000-01-01");
+
+    SpaceMemberModel creator = joined.stream().filter(m -> USERNAME.equals(m.user().getUsername())).findFirst().orElseThrow();
+    assertNotNull(creator.joinedDate());
+    assertTrue(creator.roles().contains(SpaceRole.MANAGER));
+    assertTrue(spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, "2999-01-01").isEmpty());
+    assertTrue(spaceMcpTool.getSpaceMembers(space.getSpaceId(), 0, 10, null).stream().allMatch(m -> m.joinedDate() == null));
   }
 
   @Test

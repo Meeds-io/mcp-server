@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.tool;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -37,8 +39,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -608,6 +612,29 @@ class SpaceMcpToolAclTest {
     subSpace.setMembers(new String[0]);
     subSpace.setManagers(new String[0]);
     return subSpace;
+  }
+
+  /**
+   * The join dates of a space's members are read only by a user who may
+   * manage the space, the only users social shows them to: anyone else is
+   * refused and nothing is read; a manager's unreadable date is refused with
+   * the forms to send. Mutants: the manager check removed; the refusal turned
+   * into an empty list.
+   */
+  @Test
+  void spaceMembersJoinedSinceIsAManagersRead() {
+    space.setVisibility(Space.PRIVATE);
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(false);
+
+    IllegalAccessException refused = assertThrows(IllegalAccessException.class,
+                                                  () -> spaceMcpTool.getSpaceMembers(SPACE_ID, 0, 10, "2026-12-01T00:00:00Z"));
+    assertTrue(refused.getMessage().contains("joined_since"));
+    verify(spaceService, never()).getSpaceMembersJoinedSince(anyLong(), any(), anyInt(), anyInt());
+
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
+    when(spaceService.getSpaceMembersJoinedSince(eq(SPACE_ID), any(), anyInt(), anyInt())).thenReturn(Map.of());
+    assertTrue(assertDoesNotThrow(() -> spaceMcpTool.getSpaceMembers(SPACE_ID, 2, 5, "2026-12-01T09:00+01:00")).isEmpty());
+    verify(spaceService).getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T08:00:00Z"), 2, 5);
   }
 
 }

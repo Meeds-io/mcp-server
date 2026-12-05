@@ -2240,10 +2240,10 @@
     },
     {
       "name": "get_space_members",
-      "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["offset", "limit"] },
+      "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["offset", "limit", "joined_since"] },
       "icon": "fa-users",
       "title": "Get space members with roles",
-      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER).",
+      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). With joined_since, list instead the members who joined the space on or after that date, the most recent first, each with joined_date, the date they joined; only a user who manages the space may ask for it, anyone else is refused.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2258,6 +2258,10 @@
           "limit": {
             "type": "integer",
             "description": "Limit of members to retrieve (max 100)"
+          },
+          "joined_since": {
+            "type": "string",
+            "description": "Optional ISO-8601 date or date-time, such as 2026-12-01 (the start of that day in the user's time zone) or 2026-12-01T09:00+01:00: only the members who joined on or after it, with the date each one joined. Only for a manager of the space."
           }
         },
         "required": [

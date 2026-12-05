@@ -32,11 +32,18 @@ import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.TimeZone;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -621,13 +628,34 @@ public class SpaceMcpTool implements McpToolPlugin {
     spaceService.removePendingUser(space, target);
   }
 
+  /**
+   * Lists the members of a space with their roles. With a join date, lists
+   * instead the members who joined on or after it, the most recent first, each
+   * with the date they joined: only to a user who may manage the space, the
+   * only users social shows these dates to.
+   *
+   * @param spaceId the space
+   * @param offset the index of the first member, 0 by default
+   * @param limit the most members, 10 by default and 100 at most
+   * @param joinedSince an ISO-8601 date (the start of that day in the user's
+   *          time zone) or date-time, or blank for every member
+   * @return the members, with their roles, and their join date when one was
+   *         asked
+   * @throws ObjectNotFoundException when the space doesn't exist
+   * @throws IllegalAccessException when the user can't view the hidden space,
+   *           or asks for the join dates of a space they can't manage
+   */
   public List<SpaceMemberModel> getSpaceMembers(long spaceId,
                                                 Integer offset,
-                                                Integer limit) throws ObjectNotFoundException, IllegalAccessException {
+                                                Integer limit,
+                                                String joinedSince) throws ObjectNotFoundException, IllegalAccessException {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (Space.HIDDEN.equals(space.getVisibility()) && !spaceService.canViewSpace(space, currentUsername)) {
       throw new IllegalAccessException("You can't view members of space '%s'.".formatted(spaceId));
+    }
+    if (StringUtils.isNotBlank(joinedSince)) {
+      return getSpaceMembersJoinedSince(space, parseJoinedSince(joinedSince), offset, limit, currentUsername);
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
@@ -639,6 +667,70 @@ public class SpaceMcpTool implements McpToolPlugin {
                  .map(u -> new SpaceMemberModel(user(u, currentUsername), getUserRoles(spaceService, space, u)))
                  .filter(m -> m.user() != null)
                  .toList();
+  }
+
+  /**
+   * Lists the members who joined the space on or after a date, the most
+   * recent first, each with the date they joined.
+   *
+   * @param space the space
+   * @param since the earliest join date kept
+   * @param offset the index of the first member, 0 by default
+   * @param limit the most members, 10 by default and 100 at most
+   * @param currentUsername the user who asks
+   * @return the members with their roles and join date
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private List<SpaceMemberModel> getSpaceMembersJoinedSince(Space space,
+                                                            Instant since,
+                                                            Integer offset,
+                                                            Integer limit,
+                                                            String currentUsername) throws IllegalAccessException {
+    if (!spaceService.canManageSpace(space, currentUsername)) {
+      throw new IllegalAccessException(("Only a manager of space '%s' may read when its members joined: "
+          + "call again without joined_since.").formatted(space.getId()));
+    }
+    long spaceId = Long.parseLong(space.getId());
+    return spaceService.getSpaceMembersJoinedSince(spaceId,
+                                                   since,
+                                                   getInteger(offset, DEFAULT_OFFSET),
+                                                   clampLimit(limit, DEFAULT_LIMIT))
+                       .entrySet()
+                       .stream()
+                       .map(member -> new SpaceMemberModel(user(member.getKey(), currentUsername),
+                                                           getUserRoles(spaceService, space, member.getKey()),
+                                                           McpToolUtils.formatDate(member.getValue().toEpochMilli())))
+                       .filter(m -> m.user() != null)
+                       .toList();
+  }
+
+  /**
+   * Reads a join date asked by the agent: a date is the start of that day in
+   * the user's time zone (the server's when the profile sets none), a
+   * date-time without an offset is in that zone too.
+   *
+   * @param joinedSince the ISO-8601 date or date-time
+   * @return the instant it names
+   * @throws IllegalArgumentException when it is no ISO-8601 date or date-time
+   */
+  private Instant parseJoinedSince(String joinedSince) {
+    String value = joinedSince.trim();
+    try {
+      return OffsetDateTime.parse(value).toInstant();
+    } catch (DateTimeParseException e) { // NOSONAR - a zone-less value is tried next
+      TimeZone timeZone = McpToolUtils.getUserTimeZone();
+      ZoneId zone = timeZone == null ? ZoneId.systemDefault() : timeZone.toZoneId();
+      try {
+        return LocalDateTime.parse(value).atZone(zone).toInstant();
+      } catch (DateTimeParseException e2) { // NOSONAR - a date is tried next
+        try {
+          return LocalDate.parse(value).atStartOfDay(zone).toInstant();
+        } catch (DateTimeParseException e3) { // NOSONAR - reported to the caller below
+          throw new IllegalArgumentException(("joined_since '%s' isn't an ISO-8601 date or date-time: "
+              + "send for instance 2026-12-01 or 2026-12-01T09:00+01:00.").formatted(joinedSince));
+        }
+      }
+    }
   }
 
   /**
