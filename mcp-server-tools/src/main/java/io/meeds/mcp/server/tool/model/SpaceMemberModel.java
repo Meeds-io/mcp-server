@@ -21,12 +21,32 @@ package io.meeds.mcp.server.tool.model;
 import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 
+/**
+ * A member of a space, with their roles, and the date they joined when it was
+ * asked.
+ *
+ * @param user the member
+ * @param roles the member's roles in the space
+ * @param joinedDate the date the member joined, only when it was asked
+ */
 @JsonInclude(value = Include.NON_EMPTY)
 public record SpaceMemberModel(
                               UserModel user,
-                              List<SpaceRole> roles) {
+                              List<SpaceRole> roles,
+                              @JsonProperty("joined_date") String joinedDate) {
+
+  /**
+   * A member with their roles, without their join date.
+   *
+   * @param user the member
+   * @param roles the member's roles in the space
+   */
+  public SpaceMemberModel(UserModel user, List<SpaceRole> roles) {
+    this(user, roles, null);
+  }
 }

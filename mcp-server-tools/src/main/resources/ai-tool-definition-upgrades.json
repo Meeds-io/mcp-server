@@ -1,6 +1,12 @@
 {
   "tools": [
     {
+      "name": "get_space_members",
+      "replaced_definitions": [
+        "8fa3299824bc3fb4d08c371a21e7eb85457cc6b94e7e91b64b8b3e9404a538f2"
+      ]
+    },
+    {
       "name": "get_managed_spaces",
       "replaced_definitions": [
         "66c3d77fde56fb105e3dbbfa902953b237159f239cebffac59a91f5ca9491766",
