@@ -134,4 +134,28 @@ class ToolDefinitionUpgradesTest {
                "the comment-edit text shipped before EXO-96257 is not replaced");
   }
 
+  /**
+   * The space-members tool, which now takes joined_since (EXO-96624), reaches
+   * every booted instance: the text it shipped before is listed as replaced.
+   * Mutant: the digest changed.
+   */
+  @Test
+  void spaceMembersReplacesTheTextItShippedBeforeTheJoinDate() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "get_space_members".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER).";
+    String formerSchema = "{\"type\":\"object\",\"properties\":{"
+        + "\"space_id\":{\"type\":\"integer\",\"description\":\"Identifier of the space\"},"
+        + "\"offset\":{\"type\":\"integer\",\"description\":\"Offset of members to retrieve\"},"
+        + "\"limit\":{\"type\":\"integer\",\"description\":\"Limit of members to retrieve (max 100)\"}},"
+        + "\"required\":[\"space_id\"]}";
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+               "the space-members text shipped before EXO-96624 is not replaced");
+  }
+
 }
