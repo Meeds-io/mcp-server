@@ -34,11 +34,19 @@ import static io.meeds.mcp.server.tool.util.UserToolUtils.viewablePage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -715,16 +723,43 @@ public class SpaceMcpTool implements McpToolPlugin {
    * opaque value ({@link PageTokenService}) that holds a position in the
    * space's list, and the page gives the one of the next page
    * ({@code UserToolUtils#viewablePage}).
+   * <p>
+   * With a join date, lists instead the members who joined on or after it, the
+   * most recent first, each with the date they joined: only to a user who may
+   * manage the space, the only users social shows these dates to. A call
+   * limited to a space (a thread reply, a scheduled run) answers where every
+   * member of the space reads it, so it gets one empty entry per member who
+   * joined: how many joined, never who nor when.
+   *
+   * @param spaceId the space
+   * @param offset the next_offset of the previous page, blank for the first one
+   * @param limit the most members, 10 by default and 100 at most
+   * @param joinedSince an ISO-8601 date (the start of that day in the user's
+   *          time zone) or date-time, or blank for every member
+   * @return the members, with their roles, and their join date when one was
+   *         asked; with a join date in a call limited to a space, one empty
+   *         entry per member who joined, in a single page
+   * @throws ObjectNotFoundException when the space doesn't exist
+   * @throws IllegalAccessException when the user can't view the hidden space,
+   *           or asks for the join dates of a space they can't manage
    */
   public SpaceMembersPageModel getSpaceMembers(long spaceId,
-                                                String offset,
-                                                Integer limit) throws ObjectNotFoundException, IllegalAccessException {
+                                               String offset,
+                                               Integer limit,
+                                               String joinedSince) throws ObjectNotFoundException, IllegalAccessException {
     String currentUsername = getCurrentUserName();
-    String list = "get_space_members:" + spaceId;
+    Instant since = StringUtils.isBlank(joinedSince) ? null : parseJoinedSince(joinedSince);
+    String list = since == null ? "get_space_members:" + spaceId : "get_space_members:" + spaceId + ":joined_since:" + since;
     int position = pageTokenService.positionOf(offset, currentUsername, list);
     Space space = requireSpace(spaceId);
     if (Space.HIDDEN.equals(space.getVisibility()) && !spaceService.canViewSpace(space, currentUsername)) {
       throw new IllegalAccessException("You can't view members of space '%s'.".formatted(spaceId));
+    }
+    if (since != null) {
+      if (getScopeSpaceId() != null) {
+        return countSpaceMembersJoinedSince(space, since, currentUsername);
+      }
+      return getSpaceMembersJoinedSince(space, since, position, limit, currentUsername, list);
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
@@ -739,6 +774,112 @@ public class SpaceMcpTool implements McpToolPlugin {
                  .toList();
     return new SpaceMembersPageModel(spaceMembers,
                                      pageTokenService.tokenOf(page.nextOffset(), currentUsername, list));
+  }
+
+  /**
+   * Lists the members who joined the space on or after a date, the most
+   * recent first, each with the date they joined. Social's page holds only
+   * enabled user identities, the members {@code toUserModel} describes, so
+   * a member is left out only when disabled between the two reads, or, for a
+   * guest caller ({@code UserToolUtils#viewableBy}), when the guest may not
+   * view them. The next page's offset counts social's page, not the members
+   * kept.
+   *
+   * @param space the space
+   * @param since the earliest join date kept
+   * @param position the index of the first member
+   * @param limit the most members, 10 by default and 100 at most
+   * @param currentUsername the user who asks
+   * @param list what names the list in the next page's offset
+   * @return the page of members with their roles and join date; a full page
+   *         gives the next one's offset
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private SpaceMembersPageModel getSpaceMembersJoinedSince(Space space,
+                                                           Instant since,
+                                                           int position,
+                                                           Integer limit,
+                                                           String currentUsername,
+                                                           String list) throws IllegalAccessException {
+    checkCanReadJoinDates(space, currentUsername);
+    long spaceId = Long.parseLong(space.getId());
+    int pageSize = clampLimit(limit, DEFAULT_LIMIT);
+    Map<String, Instant> joined = spaceService.getSpaceMembersJoinedSince(spaceId, since, position, pageSize);
+    Predicate<String> viewable = viewableBy(userAcl, getCurrentUserAclIdentity(), new AtomicInteger());
+    List<SpaceMemberModel> members = joined.entrySet()
+                                           .stream()
+                                           .filter(member -> viewable.test(member.getKey()))
+                                           .map(member -> new SpaceMemberModel(user(member.getKey(), currentUsername),
+                                                                               getUserRoles(spaceService, space, member.getKey()),
+                                                                               McpToolUtils.formatDate(member.getValue()
+                                                                                                             .toEpochMilli())))
+                                           .filter(m -> m.user() != null)
+                                           .toList();
+    Integer next = joined.size() < pageSize ? null : position + pageSize;
+    return new SpaceMembersPageModel(members, pageTokenService.tokenOf(next, currentUsername, list));
+  }
+
+  /**
+   * Counts the members who joined the space on or after a date, for a call
+   * whose answer every member of the space reads: neither who joined nor when
+   * leaves this method.
+   *
+   * @param space the space
+   * @param since the earliest join date kept
+   * @param currentUsername the user who asks
+   * @return one empty entry per member who joined since the date
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private SpaceMembersPageModel countSpaceMembersJoinedSince(Space space,
+                                                             Instant since,
+                                                             String currentUsername) throws IllegalAccessException {
+    checkCanReadJoinDates(space, currentUsername);
+    int joined = spaceService.getSpaceMembersJoinedSince(Long.parseLong(space.getId()), since, 0, 0).size();
+    return new SpaceMembersPageModel(Collections.nCopies(joined, new SpaceMemberModel(null, null)), null);
+  }
+
+  /**
+   * Refuses the join dates of a space's members to a user who can't manage
+   * the space, as social does.
+   *
+   * @param space the space
+   * @param currentUsername the user who asks
+   * @throws IllegalAccessException when the user can't manage the space
+   */
+  private void checkCanReadJoinDates(Space space, String currentUsername) throws IllegalAccessException {
+    if (!spaceService.canManageSpace(space, currentUsername)) {
+      throw new IllegalAccessException(("Only a manager of space '%s' may read when its members joined: "
+          + "call again without joined_since.").formatted(space.getId()));
+    }
+  }
+
+  /**
+   * Reads a join date asked by the agent: a date is the start of that day in
+   * the user's time zone (the server's when the profile sets none), a
+   * date-time without an offset is in that zone too.
+   *
+   * @param joinedSince the ISO-8601 date or date-time
+   * @return the instant it names
+   * @throws IllegalArgumentException when it is no ISO-8601 date or date-time
+   */
+  private Instant parseJoinedSince(String joinedSince) {
+    String value = joinedSince.trim();
+    try {
+      return OffsetDateTime.parse(value).toInstant();
+    } catch (DateTimeParseException e) { // NOSONAR - a zone-less value is tried next
+      TimeZone timeZone = McpToolUtils.getUserTimeZone();
+      ZoneId zone = timeZone == null ? ZoneId.systemDefault() : timeZone.toZoneId();
+      try {
+        return LocalDateTime.parse(value).atZone(zone).toInstant();
+      } catch (DateTimeParseException e2) { // NOSONAR - a date is tried next
+        try {
+          return LocalDate.parse(value).atStartOfDay(zone).toInstant();
+        } catch (DateTimeParseException e3) { // NOSONAR - reported to the caller below
+          throw new IllegalArgumentException(("joined_since '%s' isn't an ISO-8601 date or date-time: "
+              + "send for instance 2026-12-01 or 2026-12-01T09:00+01:00.").formatted(joinedSince));
+        }
+      }
+    }
   }
 
   /**

@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.tool;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
@@ -41,7 +43,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -170,9 +174,9 @@ class SpaceMcpToolAclTest {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       assertEquals(List.of("userc", "userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10, null).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(2, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(2, USERNAME, MEMBERS), 10, null).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("userd"),
                    spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
       assertEquals(List.of("userc", "userd"),
@@ -182,7 +186,7 @@ class SpaceMcpToolAclTest {
 
       ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
       assertEquals(List.of("zoe", "userc", "userd"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(SpaceMemberModel::user).map(UserModel::getUsername).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10, null).members().stream().map(SpaceMemberModel::user).map(UserModel::getUsername).toList());
       assertEquals(List.of("zoe", "userd"),
                    spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
     }
@@ -228,11 +232,11 @@ class SpaceMcpToolAclTest {
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
-      SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10);
+      SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10, null);
       assertTrue(membersPage.members().isEmpty());
       assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, tokens.positionOf(membersPage.nextOffset(), USERNAME, MEMBERS));
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, membersPage.nextOffset(), 10)
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, membersPage.nextOffset(), 10, null)
                                .members()
                                .stream()
                                .map(m -> m.user().getUsername())
@@ -249,7 +253,7 @@ class SpaceMcpToolAclTest {
 
       ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 10, null).members().stream().map(m -> m.user().getUsername()).toList());
     }
   }
 
@@ -292,7 +296,7 @@ class SpaceMcpToolAclTest {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       assertEquals(List.of("user1050"),
-                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 1).members().stream().map(m -> m.user().getUsername()).toList());
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 1, null).members().stream().map(m -> m.user().getUsername()).toList());
       assertEquals(List.of("user1050"),
                    spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, tokens.tokenOf(1050, USERNAME, role(SpaceRole.MEMBER)), 1).users()
                                .stream()
@@ -861,7 +865,7 @@ class SpaceMcpToolAclTest {
       Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
       ConversationState.setCurrent(new ConversationState(guest));
       when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", guest)).thenReturn(true);
-      SpaceMembersPageModel members = tool.getSpaceMembers(SPACE_ID, null, 10);
+      SpaceMembersPageModel members = tool.getSpaceMembers(SPACE_ID, null, 10, null);
       assertEquals(List.of("userc"), members.members().stream().map(m -> m.user().getUsername()).toList());
     }
   }
@@ -963,6 +967,126 @@ class SpaceMcpToolAclTest {
 
   private static String role(SpaceRole role) {
     return "list_users_of_space_by_role:" + SPACE_ID + ":" + role;
+  }
+
+  /**
+   * The join dates of a space's members are read only by a user who may
+   * manage the space, the only users social shows them to: anyone else is
+   * refused and nothing is read, in a call limited to the space or not; a
+   * manager's unreadable date is refused with the argument to fix. Mutants:
+   * the manager check removed from either path; the refusal turned into an
+   * empty answer.
+   */
+  @Test
+  void spaceMembersJoinedSinceIsAManagersRead() {
+    space.setVisibility(Space.PRIVATE);
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(false);
+
+    for (Long scope : new Long[] { null, SPACE_ID }) {
+      SpaceMcpTool tool = toolLimitedTo(scope);
+      IllegalAccessException refused = assertThrows(IllegalAccessException.class,
+                                                    () -> tool.getSpaceMembers(SPACE_ID, null, 10, "2026-12-01T00:00:00Z"));
+      assertTrue(refused.getMessage().contains("joined_since"));
+    }
+    verify(spaceService, never()).getSpaceMembersJoinedSince(anyLong(), any(), anyInt(), anyInt());
+
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
+    SpaceMcpTool tool = toolLimitedTo(null);
+    IllegalArgumentException unreadable = assertThrows(IllegalArgumentException.class,
+                                                       () -> tool.getSpaceMembers(SPACE_ID, null, 10, "last monday"));
+    assertTrue(unreadable.getMessage().contains("joined_since"));
+    when(spaceService.getSpaceMembersJoinedSince(eq(SPACE_ID), any(), anyInt(), anyInt())).thenReturn(Map.of());
+    String second = tokens.tokenOf(2, USERNAME, MEMBERS + ":joined_since:2026-12-01T08:00:00Z");
+    assertEquals(List.of(),
+                 assertDoesNotThrow(() -> tool.getSpaceMembers(SPACE_ID, second, 5, "2026-12-01T09:00+01:00")).members());
+    verify(spaceService).getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T08:00:00Z"), 2, 5);
+  }
+
+  /**
+   * A call limited to a space answers where every member of the space reads
+   * it, so a manager's join-date question gets one empty entry per member who
+   * joined: no user, no role, no date, whatever page was asked. Mutants: the
+   * scope check removed (the members and their dates come back); the count
+   * read from one page only.
+   */
+  @Test
+  void spaceMembersJoinedSinceUnderASpaceScopeIsOnlyACount() {
+    space.setVisibility(Space.PRIVATE);
+    when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
+    Map<String, Instant> joined = new LinkedHashMap<>();
+    joined.put("newcomer", Instant.parse("2026-12-03T10:00:00Z"));
+    joined.put("other", Instant.parse("2026-12-02T10:00:00Z"));
+    joined.put("third", Instant.parse("2026-12-01T10:00:00Z"));
+    when(spaceService.getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T00:00:00Z"), 0, 0)).thenReturn(joined);
+
+    List<SpaceMemberModel> answer = assertDoesNotThrow(() -> toolLimitedTo(SPACE_ID).getSpaceMembers(SPACE_ID,
+                                                                                                    null,
+                                                                                                    1,
+                                                                                                    "2026-12-01T00:00:00Z")
+                                                                                   .members());
+
+    assertEquals(3, answer.size());
+    assertTrue(answer.stream().allMatch(m -> m.user() == null && m.roles() == null && m.joinedDate() == null));
+  }
+
+  /**
+   * A guest who manages the space gets, among the members who joined since a
+   * date, only the ones the plain listing gives them, and the next page still
+   * starts after social's page. Mutants: the filter removed, which lists zoe
+   * with her join date; the next offset counting the members kept, which
+   * drops it.
+   */
+  @Test
+  void spaceMembersJoinedSinceGivesAGuestOnlyTheMembersTheyMayView() throws Exception {
+    SpaceMcpTool tool = scopedTool(new Long[] { null });
+    UserACL userAcl = (UserACL) ReflectionTestUtils.getField(tool, "userAcl");
+    Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+    ConversationState.setCurrent(new ConversationState(guest));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", guest)).thenReturn(true);
+    allowManagement();
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(new String[] { "zoe", "userc" });
+    Map<String, Instant> joined = new LinkedHashMap<>();
+    joined.put("zoe", Instant.parse("2026-12-03T10:00:00Z"));
+    joined.put("userc", Instant.parse("2026-12-02T10:00:00Z"));
+    when(spaceService.getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T00:00:00Z"), 0, 2)).thenReturn(joined);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockCurrentDomain()) {
+      assertEquals(List.of("userc"),
+                   tool.getSpaceMembers(SPACE_ID, null, 2, null).members().stream().map(m -> m.user().getUsername()).toList());
+
+      SpaceMembersPageModel page = tool.getSpaceMembers(SPACE_ID, null, 2, "2026-12-01T00:00:00Z");
+
+      assertEquals(List.of("userc"), page.members().stream().map(m -> m.user().getUsername()).toList());
+      assertEquals(2, tokens.positionOf(page.nextOffset(), USERNAME, MEMBERS + ":joined_since:2026-12-01T00:00:00Z"));
+    }
+  }
+
+  /**
+   * A full page of the members who joined since a date says more may follow
+   * and where they start. Mutants: no next offset on a full page; an offset
+   * that doesn't move past the page read.
+   */
+  @Test
+  void spaceMembersJoinedSinceGivesTheNextOffsetOfAFullPage() throws Exception {
+    SpaceMcpTool tool = scopedTool(new Long[] { null });
+    ConversationState.setCurrent(new ConversationState(new Identity(USERNAME,
+                                                                    List.of(new MembershipEntry("/platform/users", "member")))));
+    allowManagement();
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(new String[] { "zoe", "userc" });
+    Map<String, Instant> joined = new LinkedHashMap<>();
+    joined.put("zoe", Instant.parse("2026-12-03T10:00:00Z"));
+    joined.put("userc", Instant.parse("2026-12-02T10:00:00Z"));
+    when(spaceService.getSpaceMembersJoinedSince(SPACE_ID, Instant.parse("2026-12-01T00:00:00Z"), 0, 2)).thenReturn(joined);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockCurrentDomain()) {
+      SpaceMembersPageModel page = tool.getSpaceMembers(SPACE_ID, null, 2, "2026-12-01T00:00:00Z");
+
+      assertEquals(List.of("zoe", "userc"), page.members().stream().map(m -> m.user().getUsername()).toList());
+      assertTrue(page.hasMore());
+      assertEquals(2, tokens.positionOf(page.nextOffset(), USERNAME, MEMBERS + ":joined_since:2026-12-01T00:00:00Z"));
+    }
   }
 
 }
