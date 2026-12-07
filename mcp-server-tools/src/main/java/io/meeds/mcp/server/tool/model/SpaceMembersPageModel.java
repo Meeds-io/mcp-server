@@ -25,18 +25,13 @@ import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * A page of the members of a space, with their roles, where the next page starts, and the note the answer
- * carries when users were left out of it: an answer limited to a space is
- * read by every member of that space, so it lists only the users every member
- * may view.
+ * A page of the members of a space, with their roles and where the next page starts.
  *
  * @param members    the page
  * @param nextOffset the value to send as offset to read the next page,
  *                     which tells nothing of where it starts, null when
  *                     the list has ended
  * @param hasMore    whether a next page may hold more users
- * @param note       the note to add to the answer, null when no user was left
- *                     out for a member
  */
 @JsonInclude(value = Include.NON_NULL)
 public record SpaceMembersPageModel(
@@ -45,18 +40,15 @@ public record SpaceMembersPageModel(
                                   @JsonProperty("next_offset")
                                   String nextOffset,
                                   @JsonProperty("has_more")
-                                  boolean hasMore,
-                                  @JsonProperty("note")
-                                  String note) {
+                                  boolean hasMore) {
 
   /**
    * @param members    the page
    * @param nextOffset the value to send as offset to read the next page,
    *                     which tells nothing of where it starts, null when
    *                     the list has ended
-   * @param note       the note, or null
    */
-  public SpaceMembersPageModel(List<SpaceMemberModel> members, String nextOffset, String note) {
-    this(members, nextOffset, nextOffset != null, note);
+  public SpaceMembersPageModel(List<SpaceMemberModel> members, String nextOffset) {
+    this(members, nextOffset, nextOffset != null);
   }
 }

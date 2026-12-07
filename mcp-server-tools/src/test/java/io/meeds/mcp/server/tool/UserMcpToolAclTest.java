@@ -67,9 +67,9 @@ import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.relationship.model.Relationship;
 import org.exoplatform.social.core.space.SpaceUtils;
-import org.exoplatform.social.core.space.model.Space;
-import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.mcp.server.constant.Origin;
+import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
@@ -111,10 +111,6 @@ class UserMcpToolAclTest {
   private final UserStateService                      userStateService       = mock(UserStateService.class);
 
   private final RelationshipManager                   relationshipManager    = mock(RelationshipManager.class);
-
-  private final SpaceService                          spaceService           = mock(SpaceService.class);
-
-  private final Space                                 space                  = new Space();
 
 
   private final org.exoplatform.services.security.Identity viewerAclIdentity =
@@ -709,164 +705,29 @@ class UserMcpToolAclTest {
   }
 
   /**
-   * In an answer limited to a space, a profile some member of that space may
-   * not view is refused with the PO's text, though the asker and the other
-   * members may view it; the profile is not read. Mutants: the readers' test
-   * removed, which returns zoe; another text.
+   * An answer read in a space gives get_user_by_username's answer as the
+   * asker may view it, the same as in a private conversation: no member of the
+   * space is checked (EXO-95671). An internal asker gets zoe, and null for a
+   * user who does not exist; a guest asker gets their own refusal for a user
+   * they may not view. Mutant: a members' check under the space scope, which
+   * gives "nobody" and the guest's refusal of zoe the space's one text, and
+   * refuses or fails zoe for the internal asker.
    */
   @Test
-  void getUserByUsernameInAnAnswerReadInASpaceRefusesAProfileOneMemberMayNotView() {
-    Long[] scope = { SPACE_ID };
-    UserMcpTool tool = scopedTool(scope);
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
-    Identity zoe = spy(userIdentity("zoe"));
-    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
-    org.exoplatform.services.security.Identity alice = readerIdentity("alice");
-    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", alice)).thenReturn(true);
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
-    space.setMembers(new String[] { "alice", "gina" });
-
-    assertEquals("I can't provide information about this person here. Ask me in a private conversation for more details.",
-                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
-    verify(zoe, never()).getProfile();
-  }
-
-  /**
-   * In an answer limited to a space, a user that does not exist and a
-   * disabled one get the same text as a profile some member may not view, so
-   * that the members reading the answer can't tell whether an account exists;
-   * with no scope, a private conversation, both read as no user. Mutants: the
-   * missing or disabled user returned as null under a scope; the text given
-   * with no scope.
-   */
-  @Test
-  void getUserByUsernameInAnAnswerReadInASpaceGivesAMissingOrDisabledUserTheSameText() throws Exception {
-    Long[] scope = { SPACE_ID };
-    UserMcpTool tool = scopedTool(scope);
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
-    Identity disabled = userIdentity("former");
-    disabled.setEnable(false);
-    when(identityManager.getOrCreateUserIdentity("former")).thenReturn(disabled);
-    space.setMembers(new String[] { "alice", "gina" });
-
-    for (String username : List.of("nobody", "former")) {
-      assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
-                   assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername(username)).getMessage());
-    }
-
-    scope[0] = null;
-    assertNull(tool.getUserByUsername("nobody"));
-    assertNull(tool.getUserByUsername("former"));
-  }
-
-  /**
-   * In an answer limited to a space, a profile every member may view is
-   * given, and a member's own profile with no check; with no scope, a private
-   * conversation, the asker's own access decides, whatever the members may
-   * view. Mutants: the readers' test applied with no scope, which refuses
-   * zoe; a member checked, which refuses gina.
-   */
-  @Test
-  void getUserByUsernameGivesAProfileEveryMemberMayViewAndAnyProfileInAPrivateConversation() throws Exception {
-    Long[] scope = { SPACE_ID };
-    UserMcpTool tool = scopedTool(scope);
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
+  void getUserByUsernameInAnAnswerReadInASpaceFollowsTheAsker() throws Exception {
     when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
-    when(identityManager.getOrCreateUserIdentity("gina")).thenReturn(userIdentity("gina"));
-    org.exoplatform.services.security.Identity alice = readerIdentity("alice");
-    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", alice)).thenReturn(true);
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(true);
-    space.setMembers(new String[] { "alice", "gina" });
-
-    assertEquals("zoe", tool.getUserByUsername("zoe").getUsername());
-    assertEquals("gina", tool.getUserByUsername("gina").getUsername());
-    verify(userAcl, never()).hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), eq("gina"), any(org.exoplatform.services.security.Identity.class));
-
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
-    scope[0] = null;
-    assertEquals("zoe", tool.getUserByUsername("zoe").getUsername());
-  }
-
-  /**
-   * A guest asker in an answer limited to a space: a user the guest may not
-   * view, a user the guest may view but a member may not, and a user who does
-   * not exist all get the space's one text, so that no reader of the answer
-   * can tell whether the account exists (EXO-95671); with no scope, the guest
-   * keeps their own refusal for the first and the last. Mutants: the guest's
-   * refusal left as it is under a scope, which gives zoe and nobody the
-   * guest's text; the guest's refusal turned into the space's text with no
-   * scope, which gives it to them in a private conversation.
-   */
-  @Test
-  void getUserByUsernameInAnAnswerReadInASpaceGivesAGuestAskerTheOneText() throws Exception {
-    Long[] scope = { SPACE_ID };
-    UserMcpTool tool = scopedTool(scope);
-    Identity zoe = userIdentity("zoe");
-    Identity userc = userIdentity("userc");
-    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
-    when(identityManager.getOrCreateUserIdentity("userc")).thenReturn(userc);
-    org.exoplatform.services.security.Identity gina = readerIdentity("gina");
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", viewerAclIdentity)).thenReturn(true);
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
-    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", gina)).thenReturn(false);
-    space.setMembers(new String[] { VIEWER, "gina" });
-
-    for (String username : new String[] { "zoe", "userc", "nobody" }) {
-      assertEquals(UserMcpTool.PERSON_NOT_SHAREABLE_HERE,
-                   assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername(username)).getMessage(),
-                   username);
-    }
-
-    scope[0] = null;
-    assertEquals(DENIED.formatted("zoe"),
-                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("zoe")).getMessage());
-    assertEquals(DENIED.formatted("nobody"),
-                 assertThrows(IllegalAccessException.class, () -> tool.getUserByUsername("nobody")).getMessage());
-    assertEquals("userc", tool.getUserByUsername("userc").getUsername());
-  }
-
-  /**
-   * An acting identity that cannot be read refuses get_user_by_username,
-   * never reads as a private conversation. Mutant: the exception read as no
-   * scope, which returns zoe.
-   */
-  @Test
-  void getUserByUsernameIsRefusedWhenTheIdentityCannotBeRead() {
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
-    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(userIdentity("zoe"));
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", viewerAclIdentity)).thenReturn(false);
+    ActingIdentity inASpace = ActingIdentity.agent("agent-mail", "EMAIL_ASSISTANT", Origin.MENTION, SPACE_ID);
     try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
-      mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenThrow(new IllegalStateException("refused identity"));
+      mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenReturn(inASpace);
 
-      assertThrows(IllegalStateException.class, () -> userMcpTool.getUserByUsername("zoe"));
+      assertEquals(DENIED.formatted("zoe"),
+                   assertThrows(IllegalAccessException.class, () -> userMcpTool.getUserByUsername("zoe")).getMessage());
+
+      ConversationState.setCurrent(new ConversationState(internalViewer()));
+      assertNull(userMcpTool.getUserByUsername("nobody"));
+      assertEquals("zoe", userMcpTool.getUserByUsername("zoe").getUsername());
     }
-  }
-
-  private UserMcpTool scopedTool(Long[] scope) {
-    UserMcpTool tool = new UserMcpTool(identityManager,
-                                       mock(ProfilePropertyService.class),
-                                       userAcl,
-                                       mock(TranslationService.class),
-                                       portalConfigService,
-                                       relationshipManager,
-                                       userStateService) {
-      @Override
-      protected Long getScopeSpaceId() {
-        return scope[0];
-      }
-    };
-    ReflectionTestUtils.setField(tool, "spaceService", spaceService);
-    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
-    space.setId(String.valueOf(SPACE_ID));
-    when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
-    return tool;
-  }
-
-  private org.exoplatform.services.security.Identity readerIdentity(String username) {
-    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity(username);
-    when(userAcl.getUserIdentity(username)).thenReturn(identity);
-    return identity;
   }
 
   private List<String> usernames(List<UserModel> users) {

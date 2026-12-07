@@ -68,11 +68,8 @@ import org.exoplatform.social.core.profile.ProfileFilter;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
 import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import org.exoplatform.social.core.relationship.model.Relationship;
-import org.exoplatform.social.core.space.model.Space;
-import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.upload.UploadService;
 
-import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
@@ -84,7 +81,6 @@ import io.meeds.mcp.server.tool.model.ViewablePage;
 import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
-import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
 
@@ -92,15 +88,6 @@ import lombok.SneakyThrows;
 
 @Service
 public class UserMcpTool implements McpToolPlugin {
-
-  /**
-   * The one answer, in an answer limited to a space, for a user who does not
-   * exist, is disabled or whom some member of that space may not view, so
-   * that the members reading it can't tell whether an account exists: the
-   * PO's text (EXO-95671).
-   */
-  static final String             PERSON_NOT_SHAREABLE_HERE  =
-                                                             "I can't provide information about this person here. Ask me in a private conversation for more details.";
 
   /**
    * The profile setting of a user's phones, which Social's configuration may
@@ -130,9 +117,6 @@ public class UserMcpTool implements McpToolPlugin {
 
   @Autowired
   private AttachmentService       attachmentService;
-
-  @Autowired
-  private SpaceService            spaceService;
 
   @Autowired
   private FileService             fileService;
@@ -173,37 +157,17 @@ public class UserMcpTool implements McpToolPlugin {
    * guest gets the same answer for a user that does not exist, is disabled or
    * is refused, so that the answer does not tell whether an account exists.
    *
-   * An answer limited to a space ({@link #getScopeSpaceId()}), which every
-   * member of that space reads, gives the profile only when every member may
-   * view it ({@code UserToolUtils#viewableByEveryReader}), and otherwise
-   * refuses with {@link #PERSON_NOT_SHAREABLE_HERE}, the same answer as for a
-   * user that does not exist or is disabled. A guest caller's own test runs
-   * first and still decides whether the profile is given, but its refusal is
-   * given there as that same text, so that no reader of the answer can tell
-   * whether the account exists (EXO-95671).
-   *
-   * @return the user, or null when no enabled user has this username, the
-   *         caller is not a guest and the answer is not limited to a space
-   * @throws IllegalAccessException when the answer is limited to a space and
-   *           no enabled user that the caller, when a guest, and every member
-   *           of it may view has this username, with
-   *           {@link #PERSON_NOT_SHAREABLE_HERE}; otherwise when the caller is
-   *           a guest and no enabled user they may view has this username
+   * @return the user, or null when no enabled user has this username and the
+   *         caller is not a guest
+   * @throws IllegalAccessException when the caller is a guest and no enabled
+   *           user they may view has this username
    */
   public UserModel getUserByUsername(String username) throws IllegalAccessException {
     if (StringUtils.isBlank(username)) {
       throw new IllegalArgumentException("Parameter 'username' is mandatory");
     }
     Identity identity = identityManager.getOrCreateUserIdentity(username);
-    try {
-      checkGuestMayView(username, identity);
-    } catch (IllegalAccessException e) {
-      if (getScopeSpaceId() != null) {
-        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
-      }
-      throw e;
-    }
-    checkEveryReaderMayView(identity);
+    checkGuestMayView(username, identity);
     if (identity == null || !identity.isEnable()) {
       return null;
     }
@@ -873,37 +837,6 @@ public class UserMcpTool implements McpToolPlugin {
 
   private Identity me() {
     return identityManager.getOrCreateUserIdentity(getCurrentUserName());
-  }
-
-  /**
-   * Refuses, in an answer limited to a space, a user who does not exist, is
-   * disabled or whom some member of that space may not view, with one answer
-   * for the three: a user who is a member passes with no check, and any other
-   * user is checked against each member, up to one VIEW check per member,
-   * stopping at the first one refused. An acting identity that cannot be read
-   * refuses the call ({@link #getScopeSpaceId()} throws).
-   */
-  private void checkEveryReaderMayView(Identity identity) throws IllegalAccessException {
-    Long scopeSpaceId = getScopeSpaceId();
-    if (scopeSpaceId != null) {
-      if (identity == null || !identity.isEnable()) {
-        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
-      }
-      Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
-      if (!UserToolUtils.viewableByEveryReader(userAcl, readersSpace == null ? null : readersSpace.getMembers(), new AtomicInteger())
-                        .test(identity.getRemoteId())) {
-        throw new IllegalAccessException(PERSON_NOT_SHAREABLE_HERE);
-      }
-    }
-  }
-
-  /**
-   * @return the space the current call is limited to, null when it isn't
-   * @throws IllegalStateException when the call's identity can't be read
-   */
-  protected Long getScopeSpaceId() {
-    ActingIdentity actingIdentity = McpToolUtils.getCurrentActingIdentity();
-    return actingIdentity == null ? null : actingIdentity.spaceScope();
   }
 
   private Identity requireIdentity(String username) {
