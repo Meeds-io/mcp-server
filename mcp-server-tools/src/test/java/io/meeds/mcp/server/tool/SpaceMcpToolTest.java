@@ -138,7 +138,6 @@ class SpaceMcpToolTest extends IntegrationTestBase {
                                                                       10);
 
     assertNotNull(members.users());
-    assertNull(members.note());
   }
 
   @Test

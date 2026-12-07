@@ -56,7 +56,6 @@ import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvide
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
-import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import org.exoplatform.social.core.space.SpaceUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -64,7 +63,6 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.service.PageTokens;
-import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.tool.model.UsersPageModel;
 import io.meeds.social.translation.service.TranslationService;
 import io.meeds.social.user.plugin.UserAclPlugin;
@@ -273,126 +271,31 @@ class ActivityMcpToolLikersAclTest {
   }
 
   /**
-   * In an answer limited to a space, every liker the asker may view is kept,
-   * with no note, as the activity's likes list shows them to every member;
-   * a liker some member may not view keeps only the entry that list shows,
-   * here zoe's username, names, avatar and kind of account and no other
-   * field, while a liker every member may view keeps the full entry. The
-   * names are visible profile fields, so the full entry carries them.
-   * Mutants: the readers' test dropping zoe; zoe's full entry kept; zoe's
-   * entry copied whole with only the profile page link and the login id
-   * taken out, which keeps her banner and about me; zoe's names left out of
-   * her entry; userc reduced as well.
+   * An answer read in a space lists the likers as the asker may view them,
+   * the same as in a private conversation: no member of the space is checked
+   * (EXO-95671). An internal asker gets every liker with their full entry, zoe
+   * included though a member may not view her; a guest asker gets only the
+   * likers they may view. Mutant: a members' check under the space scope,
+   * which reduces zoe's entry or drops her for the internal asker.
    */
   @Test
-  void getActivityLikersInAnAnswerReadInASpaceKeepsEveryLikerAndOnlyTheNamesOfOneAMemberMayNotView() throws Exception {
+  void getActivityLikersInAnAnswerReadInASpaceFollowsTheAsker() throws Exception {
     ConversationState.setCurrent(new ConversationState(internalViewer()));
-    Identity alice = readerIdentity("alice");
     Identity gina = readerIdentity("gina");
-    for (String liker : List.of("zoe", "userc", "userd")) {
-      when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, liker, alice)).thenReturn(true);
-      when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, liker, gina)).thenReturn(!"zoe".equals(liker));
-    }
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
     ActivityMcpTool tool = scopedTool(new String[] { "alice", "gina" });
-    ProfilePropertyService profilePropertyService =
-                                                  (ProfilePropertyService) ReflectionTestUtils.getField(activityMcpTool,
-                                                                                                        "profilePropertyService");
-    for (String name : List.of(Profile.FIRST_NAME, Profile.LAST_NAME, Profile.FULL_NAME)) {
-      ProfilePropertySetting setting = new ProfilePropertySetting();
-      setting.setVisible(true);
-      when(profilePropertyService.getProfileSettingByName(name)).thenReturn(setting);
-    }
 
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
 
       UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, null, 10);
       assertEquals(List.of("zoe", "userc", "userd"), usernames(page));
-      Set<String> likesListFields = Set.of("username",
-                                           "first_name",
-                                           "last_name",
-                                           "display_name",
-                                           "avatar_url",
-                                           "is_guest",
-                                           "is_internal",
-                                           // the converter writes UserModel's isGuest() and isInternal() under
-                                           // their bean names too, on every user the tools answer
-                                           "guest",
-                                           "internal",
-                                           // and getName(), the display name
-                                           "name");
       Set<String> zoe = answeredKeys(page.users().get(0));
-      assertTrue(zoe.containsAll(Set.of("avatar_url", "first_name", "last_name", "display_name")), zoe::toString);
-      assertTrue(likesListFields.containsAll(zoe), zoe::toString);
-      Set<String> userc = answeredKeys(page.users().get(1));
-      assertTrue(userc.containsAll(Set.of("profile_page_url", "login_id", "banner_url", "about_me")), userc::toString);
-    }
-  }
+      assertTrue(zoe.containsAll(Set.of("profile_page_url", "login_id")), zoe::toString);
+      verify(userAcl, never()).getUserIdentity("gina");
 
-  /**
-   * A guest asker in an answer limited to a space gets only the likers they
-   * may view, as in a private conversation: zoe stays out, never reduced.
-   * Mutant: the readers' test alone, which lists zoe.
-   */
-  @Test
-  void getActivityLikersInAnAnswerReadInASpaceChecksAGuestAskerFirst() throws Exception {
-    ConversationState.setCurrent(new ConversationState(guest));
-    Identity gina = readerIdentity("gina");
-    when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), eq(gina))).thenReturn(true);
-    ActivityMcpTool tool = scopedTool(new String[] { "guest", "gina" });
-
-    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
-      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
-
+      ConversationState.setCurrent(new ConversationState(guest));
       assertEquals(List.of("userc", "userd"), usernames(tool.getActivityLikers(ACTIVITY_ID, null, 10)));
-    }
-  }
-
-  /**
-   * In an answer limited to a space, the members' checks count in the page's
-   * checks: with 300 members, the last of whom may view no liker, each liker
-   * costs 300 checks, so a page of 10 ends after the fourth liker and says
-   * where the next one starts. Mutant: the members' checks not counted, which
-   * lists 10 likers.
-   */
-  @Test
-  void getActivityLikersInAnAnswerReadInASpaceCountsTheMembersChecks() throws Exception {
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
-    String[] members = new String[300];
-    for (int i = 0; i < members.length; i++) {
-      members[i] = "member" + i;
-      Identity reader = readerIdentity(members[i]);
-      when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), eq(reader))).thenReturn(i < members.length - 1);
-    }
-    String[] ids = new String[12];
-    for (int i = 0; i < ids.length; i++) {
-      ids[i] = String.valueOf(2000 + i);
-      likerIdentity("liker" + i, 2000L + i);
-    }
-    when(activity.getLikeIdentityIds()).thenReturn(ids);
-    ActivityMcpTool tool = scopedTool(members);
-
-    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
-      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
-
-      UsersPageModel<UserModel> page = tool.getActivityLikers(ACTIVITY_ID, null, 10);
-      assertEquals(List.of("liker0", "liker1", "liker2", "liker3"), usernames(page));
-      assertEquals(4, tokens.positionOf(page.nextOffset(), "internal", LIST));
-    }
-  }
-
-  /**
-   * An acting identity that cannot be read refuses get_activity_likers, never
-   * reads as a private conversation. Mutant: the exception read as no scope,
-   * which lists every liker.
-   */
-  @Test
-  void getActivityLikersIsRefusedWhenTheIdentityCannotBeRead() {
-    ConversationState.setCurrent(new ConversationState(internalViewer()));
-    try (MockedStatic<McpToolUtils> mcpToolUtils = mockStatic(McpToolUtils.class)) {
-      mcpToolUtils.when(McpToolUtils::getCurrentActingIdentity).thenThrow(new IllegalStateException("refused identity"));
-
-      assertThrows(IllegalStateException.class, () -> activityMcpTool.getActivityLikers(ACTIVITY_ID, null, 10));
     }
   }
 

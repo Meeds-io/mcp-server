@@ -19,24 +19,18 @@
 package io.meeds.mcp.server.tool.util;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.math.NumberUtils;
@@ -228,43 +222,6 @@ public class UserToolUtils {
       }
     }
     return new ViewablePage<>(page, items.hasNext() ? next : null);
-  }
-
-  /**
-   * Returns the test of a user every reader may view: a reader of the space
-   * is passed as is, with no check, since every member of a space may view
-   * every other one (social's user ACL plugin grants VIEW to a viewer who
-   * shares a space group with the user); any other user must be one social's
-   * user ACL plugin grants with VIEW to each reader, the readers' identities
-   * read once per test and the test stopping at the first reader refused. Such
-   * a user costs up to one VIEW check per reader, each counted in
-   * {@code checks}: a page of users bounds them ({@link #viewablePage}), a
-   * single user's test does not.
-   *
-   * @param userAcl the portal ACL service
-   * @param readers the usernames of the members of the space the answer is
-   *                  read in
-   * @param checks  the count of the checks the page ran
-   * @return the test, on a username
-   */
-  public static Predicate<String> viewableByEveryReader(UserACL userAcl, String[] readers, AtomicInteger checks) {
-    if (ArrayUtils.isEmpty(readers)) {
-      return username -> false;
-    }
-    Set<String> readerSet = new LinkedHashSet<>(Arrays.asList(readers));
-    Map<String, Optional<org.exoplatform.services.security.Identity>> readerIdentities = new HashMap<>();
-    return username -> username != null
-        && (readerSet.contains(username)
-            || readerSet.stream()
-                        .allMatch(reader -> readerIdentities.computeIfAbsent(reader,
-                                                                             r -> Optional.ofNullable(userAcl.getUserIdentity(r)))
-                                                            .map(identity -> {
-                                                              checks.incrementAndGet();
-                                                              return userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE,
-                                                                                                 username,
-                                                                                                 identity);
-                                                            })
-                                                            .orElse(false)));
   }
 
   public static List<Identity> getUserIdentities(IdentityManager identityManager, List<String> usersToInvite) {
