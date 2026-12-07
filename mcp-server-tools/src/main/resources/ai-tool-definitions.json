@@ -323,7 +323,7 @@
       "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["space_role", "offset", "limit"] },
       "icon": "fa-users",
       "title": "List space members",
-      "description": "Retrieve the list of users in a Space by role. Returns users, next_offset and has_more, and a note when the answer is read by the members of a space and users the person who asked may see were left out because another member may not: include that note in the answer as it is. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
+      "description": "Retrieve the list of users in a Space by role. Returns users, next_offset and has_more. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -523,7 +523,7 @@
       "space_scope": { "unscoped": true, "allowed_args": ["username"] },
       "icon": "fa-user",
       "title": "Get a user info",
-      "description": "Provides identity and profile information of a user by username. When the answer is read by the members of a space and that user does not exist, is disabled or not every member may view them, the call is refused with a text for the person who asked: give that text in the answer as it is.",
+      "description": "Provides identity and profile information of a user by username.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1021,7 +1021,7 @@
       "name": "get_activity_likers",
       "icon": "fa-stream",
       "title": "Get activity likers",
-      "description": "Get a paginated list of users who liked an activity (Also Known As 'post'). Returns users, next_offset and has_more. When the answer is read by the members of a space, a liker not every member may view comes with their username, name, avatar and kind of account (guest or internal) only. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
+      "description": "Get a paginated list of users who liked an activity (Also Known As 'post'). Returns users, next_offset and has_more. A page can hold fewer users than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2242,7 +2242,7 @@
       "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["offset", "limit"] },
       "icon": "fa-users",
       "title": "Get space members with roles",
-      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). Returns members, next_offset and has_more, and a note when the answer is read by the members of a space and users the person who asked may see were left out because another member may not: include that note in the answer as it is. A page can hold fewer members than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
+      "description": "List the members of a space, each annotated with their roles in that space (MANAGER, REDACTOR, PUBLISHER, MEMBER). Returns members, next_offset and has_more. A page can hold fewer members than the limit while more follow: to read the next page, call again with next_offset as offset, as it is. The list has ended only when next_offset is absent and has_more is false.",
       "input_schema": {
         "type": "object",
         "properties": {

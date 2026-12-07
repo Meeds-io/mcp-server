@@ -33,15 +33,12 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -1407,14 +1404,6 @@ public class ActivityMcpTool implements McpToolPlugin {
    * ({@code UserToolUtils#viewablePage}); for every
    * caller, a liker who was deleted or disabled, or whose identity cannot be
    * read, is left out, and the limit counts only the likers the page lists.
-   * An answer limited to a space, read by every member of that space, keeps
-   * every liker the caller may view, as the activity's own likes list shows
-   * them to every member, but gives a liker some member may not view
-   * ({@code UserToolUtils#viewableByEveryReader}) only the entry that list
-   * shows: the username, the names, the avatar and the kind of account
-   * (guest or internal). The members' checks count in the page's checks. An
-   * acting identity that cannot be read refuses the
-   * call ({@link #getScopeSpaceId()} throws).
    */
   public UsersPageModel<UserModel> getActivityLikers(long activityId,
                                            String offset,
@@ -1435,7 +1424,6 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else {
       String currentUsername = currentUserIdentity.getUserId();
       AtomicInteger checks = new AtomicInteger();
-      Set<String> namesOnly = new HashSet<>();
       ViewablePage<Identity> page = UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
                                                                      .skip(pageOffset)
                                                                      .map(Long::parseLong)
@@ -1444,7 +1432,7 @@ public class ActivityMcpTool implements McpToolPlugin {
                                                                pageOffset,
                                                                identity -> identity.isDeleted() || !identity.isEnable() ? null
                                                                                                                         : identity.getRemoteId(),
-                                                               likersTest(currentUserIdentity, namesOnly, checks),
+                                                               UserToolUtils.viewableBy(userAcl, currentUserIdentity, checks),
                                                                checks,
                                                                clampLimit(limit, DEFAULT_LIMIT));
       List<UserModel> likers = page.items()
@@ -1460,58 +1448,10 @@ public class ActivityMcpTool implements McpToolPlugin {
                                                        getCurrentUserLocale(currentUsername),
                                                        false))
                    .filter(Objects::nonNull)
-                   .map(user -> namesOnly.contains(user.getUsername()) ? likesListEntry(user) : user)
                    .toList();
       String next = pageTokenService.tokenOf(page.nextOffset(), currentUsername, list);
       return new UsersPageModel<>(likers, next, next != null);
     }
-  }
-
-  /**
-   * Returns the test a liker listed in the answer must pass, the caller's own
-   * ({@code UserToolUtils#viewableBy}). For an answer limited to a space, a
-   * liker who passes it but whom some member of that space may not view
-   * ({@code UserToolUtils#viewableByEveryReader}) is kept and added to
-   * {@code namesOnly}, both tests counting their checks in {@code checks}.
-   */
-  private Predicate<String> likersTest(org.exoplatform.services.security.Identity currentUserIdentity,
-                                       Set<String> namesOnly,
-                                       AtomicInteger checks) {
-    Predicate<String> callerTest = UserToolUtils.viewableBy(userAcl, currentUserIdentity, checks);
-    Long scopeSpaceId = getScopeSpaceId();
-    if (scopeSpaceId == null) {
-      return callerTest;
-    }
-    Space readersSpace = spaceService.getSpaceById(scopeSpaceId);
-    Predicate<String> everyReader = UserToolUtils.viewableByEveryReader(userAcl,
-                                                                        readersSpace == null ? null : readersSpace.getMembers(),
-                                                                        checks);
-    return username -> {
-      if (!callerTest.test(username)) {
-        return false;
-      } else if (!everyReader.test(username)) {
-        namesOnly.add(username);
-      }
-      return true;
-    };
-  }
-
-  /**
-   * Returns what an activity's likes list shows every member about a liker:
-   * the username, the names, the avatar and the kind of account, no other
-   * field of the profile and no link to a profile page some member may not
-   * open.
-   */
-  private static UserModel likesListEntry(UserModel user) {
-    UserModel entry = new UserModel();
-    entry.setUsername(user.getUsername());
-    entry.setFirstName(user.getFirstName());
-    entry.setLastName(user.getLastName());
-    entry.setDisplayName(user.getDisplayName());
-    entry.setAvatarUrl(user.getAvatarUrl());
-    entry.setGuest(user.isGuest());
-    entry.setInternal(user.isInternal());
-    return entry;
   }
 
   public void likeTheActivity(long activityId) throws IllegalAccessException, ObjectNotFoundException {
