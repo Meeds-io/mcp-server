@@ -1237,7 +1237,7 @@
       "name": "list_notifications",
       "icon": "fa-bell",
       "title": "List my notifications",
-      "description": "Retrieve the current user's web notifications, most recent first. Optionally return only unread ones, filter by a notification plugin type (see get_notification_settings for valid plugin ids), keep only those from one person (from_user) or only those on or after a date (since). With from_user or since, the server reads the user's 1,000 most recent notifications and returns only the matching ones, so notifications from other people never hide that person's: read the next page with offset only when a page holds limit items.",
+      "description": "Retrieve the current user's web notifications, most recent first. Optionally return only unread ones, filter by a notification plugin type (see get_notification_settings for valid plugin ids), keep only those from one person (from_user) or only those on or after a date (since). With from_user or since, the answer is {notifications, next_offset}: the server scans up to 1,000 of the user's notifications from offset and returns only the matching ones, so notifications from other people never hide that person's. next_offset is present when notifications may remain below where the scan stopped: call again with offset = next_offset to read on. It is absent once the since date or the end of the list is reached; only then does an empty or short answer mean nothing more matches.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1259,7 +1259,7 @@
           },
           "offset": {
             "type": "integer",
-            "description": "Offset of notifications to retrieve; with from_user or since, an offset in the matching notifications"
+            "description": "Offset of notifications to retrieve; with from_user or since, the next_offset of the previous answer (0 or omitted for the most recent)"
           },
           "limit": {
             "type": "integer",
