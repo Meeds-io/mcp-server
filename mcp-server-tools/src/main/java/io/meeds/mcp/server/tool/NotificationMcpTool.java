@@ -20,7 +20,9 @@ package io.meeds.mcp.server.tool;
 
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
+import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.parseInstantArgument;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 
@@ -73,8 +75,30 @@ public class NotificationMcpTool implements McpToolPlugin {
   @Autowired
   private PermanentLinkService   permanentLinkService;
 
+  /**
+   * Lists the current user's web notifications, most recent first. With a
+   * person or a date bound, the whole list is scanned (at most
+   * {@link NotificationToolUtils#MAX_SCANNED} notifications), so notifications
+   * from other people never hide that person's.
+   *
+   * @param onlyUnread true to keep only unread notifications
+   * @param plugin a notification plugin id to keep only that type, or empty
+   * @param fromUser the username of a person who acted (sender, liker, poster,
+   *          creator, inviter…), or empty for every person
+   * @param since an ISO-8601 date or date-time: the oldest notification kept,
+   *          or empty for no bound
+   * @param offset how many notifications (matching ones, when filtered) to
+   *          skip
+   * @param limit how many notifications to return, at most
+   *          {@link io.meeds.mcp.server.tool.util.McpToolPluginUtils#MAX_LIMIT}
+   * @return the notifications
+   * @throws IllegalArgumentException when since is no ISO-8601 date or
+   *           date-time
+   */
   public List<NotificationModel> listNotifications(Boolean onlyUnread,
                                                    String plugin,
+                                                   String fromUser,
+                                                   String since,
                                                    Integer offset,
                                                    Integer limit) {
     String currentUsername = getCurrentUserName();
@@ -84,9 +108,23 @@ public class NotificationMcpTool implements McpToolPlugin {
     if (Boolean.TRUE.equals(onlyUnread)) {
       filter.setIsRead(false);
     }
-    List<NotificationInfo> notificationInfos = webNotificationService.getNotificationInfos(filter,
-                                                                                           getInteger(offset, DEFAULT_OFFSET),
-                                                                                           clampLimit(limit, DEFAULT_LIMIT));
+    String person = StringUtils.isBlank(fromUser) ? null : StringUtils.removeStart(fromUser.trim(), "@");
+    Instant sinceInstant = StringUtils.isBlank(since) ? null : parseInstantArgument("since", since);
+    int pageOffset = getInteger(offset, DEFAULT_OFFSET);
+    int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
+    List<NotificationInfo> notificationInfos;
+    if (person == null && sinceInstant == null) {
+      notificationInfos = webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit);
+    } else {
+      notificationInfos = NotificationToolUtils.scanNotifications((scanOffset,
+                                                                   scanLimit) -> webNotificationService.getNotificationInfos(filter,
+                                                                                                                             scanOffset,
+                                                                                                                             scanLimit),
+                                                                  person,
+                                                                  sinceInstant,
+                                                                  pageOffset,
+                                                                  pageLimit);
+    }
     return notificationInfos.stream()
                             .map(notification -> NotificationToolUtils.toNotificationModel(webNotificationService,
                                                                                                 permanentLinkService,

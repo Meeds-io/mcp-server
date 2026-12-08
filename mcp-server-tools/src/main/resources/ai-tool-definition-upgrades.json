@@ -1,6 +1,12 @@
 {
   "tools": [
     {
+      "name": "list_notifications",
+      "replaced_definitions": [
+        "0f6588072fed00eb3c9e11f9ecc0c5265d50db73621362eb90afc38c5c5bde74"
+      ]
+    },
+    {
       "name": "get_space_members",
       "replaced_definitions": [
         "8fa3299824bc3fb4d08c371a21e7eb85457cc6b94e7e91b64b8b3e9404a538f2"

@@ -1233,7 +1233,7 @@
       "name": "list_notifications",
       "icon": "fa-bell",
       "title": "List my notifications",
-      "description": "Retrieve the current user's web notifications, most recent first. Optionally return only unread ones or filter by a notification plugin type (see get_notification_settings for valid plugin ids).",
+      "description": "Retrieve the current user's web notifications, most recent first. Optionally return only unread ones, filter by a notification plugin type (see get_notification_settings for valid plugin ids), keep only those from one person (from_user) or only those on or after a date (since). With from_user or since, the server reads the user's 1,000 most recent notifications and returns only the matching ones, so notifications from other people never hide that person's: read the next page with offset only when a page holds limit items.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1245,9 +1245,17 @@
             "type": "string",
             "description": "Optional notification plugin/type id to filter on"
           },
+          "from_user": {
+            "type": "string",
+            "description": "Username of a person: keeps the notifications that come from them or name them as the one who acted (liker, poster, sender, creator, inviter), a like merged under a later liker included. Empty or omitted: every person."
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO-8601 date or date-time (a date is the start of that day in the user's time zone): keeps the notifications dated on or after it. Empty or omitted: no date bound."
+          },
           "offset": {
             "type": "integer",
-            "description": "Offset of notifications to retrieve"
+            "description": "Offset of notifications to retrieve; with from_user or since, an offset in the matching notifications"
           },
           "limit": {
             "type": "integer",
