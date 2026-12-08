@@ -25,7 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.mock;
@@ -40,6 +46,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -54,6 +61,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.social.common.RealtimeListAccess;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -1009,7 +1017,51 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertFalse(mary.hasMore());
     assertEquals(List.of(maryPostId), atMary.activities().stream().map(ActivitySummaryModel::id).toList());
     assertTrue(john.activities().stream().noneMatch(a -> a.id() == maryPostId));
-    assertFalse(john.activities().isEmpty());
+    assertEquals(100, john.activities().size());
+    assertTrue(john.hasMore());
+  }
+
+  /**
+   * With an author, a read whose scan reaches its bound of 1,000 activities in
+   * the period, all from other people, says more may remain, and loads them
+   * by pages of 100. Mutants: has_more false at the scan bound; the scan
+   * loading pages of ten.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void getActivitiesSinceDaysWithAnAuthorSaysMoreRemainAtItsScanBound() throws Exception {
+    String otherId = identityManager.getOrCreateUserIdentity(USERNAME).getId();
+    List<String> ids = new ArrayList<>();
+    for (int i = 0; i < 1100; i++) {
+      ids.add("scan-" + i);
+    }
+    @SuppressWarnings("unchecked")
+    RealtimeListAccess<ExoSocialActivity> stream = mock(RealtimeListAccess.class);
+    doAnswer(invocation -> {
+      int offset = invocation.getArgument(0);
+      int limit = invocation.getArgument(1);
+      return offset >= ids.size() ? List.of() : ids.subList(offset, Math.min(ids.size(), offset + limit));
+    }).when(stream).loadIdsAsList(anyInt(), anyInt());
+    ActivityManager floodedActivityManager = mock(ActivityManager.class);
+    doReturn(stream).when(floodedActivityManager).getActivitiesByFilterWithListAccess(any(), any());
+    doAnswer(invocation -> {
+      ExoSocialActivityImpl activity = new ExoSocialActivityImpl();
+      activity.setId(invocation.getArgument(0));
+      activity.setPosterId(otherId);
+      activity.setUpdated(System.currentTimeMillis());
+      return activity;
+    }).when(floodedActivityManager).getActivity(anyString());
+    ReflectionTestUtils.setField(activityMcpTool, "activityManager", floodedActivityManager);
+    try {
+      ActivityCollectionModel mary = activityMcpTool.getActivitiesSinceDays(null, 1L, "mary");
+
+      assertTrue(mary.activities().isEmpty());
+      assertTrue(mary.hasMore());
+      verify(stream, times(11)).loadIdsAsList(anyInt(), anyInt());
+    } finally {
+      ReflectionTestUtils.setField(activityMcpTool, "activityManager", activityManager);
+    }
   }
 
   /**

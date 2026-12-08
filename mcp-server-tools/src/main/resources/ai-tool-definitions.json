@@ -1251,7 +1251,7 @@
           },
           "from_user": {
             "type": "string",
-            "description": "Username of a person: keeps the notifications that come from them or name them as the one who acted (liker, poster, sender, creator, inviter), a like merged under a later liker included. Empty or omitted: every person."
+            "description": "Username of a person: keeps the notifications that come from them or name them as the one who acted (liker, poster, sender, creator, inviter), a like merged under a later liker included. An unknown username is refused, not answered as an empty list: find it with search_users and call again. Empty or omitted: every person."
           },
           "since": {
             "type": "string",
