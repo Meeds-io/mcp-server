@@ -670,7 +670,7 @@
           },
           "author": {
             "type": "string",
-            "description": "Username of a person: keeps only the posts they wrote, in every space and stream the user can read. Empty or omitted: every person."
+            "description": "Username of a person: keeps only the posts they wrote, in the space read (the given space_id, or in a run limited to one space that space), otherwise in every space and stream the user can read. An unknown username is refused: find it with search_users. Empty or omitted: every person."
           }
         }
       },
