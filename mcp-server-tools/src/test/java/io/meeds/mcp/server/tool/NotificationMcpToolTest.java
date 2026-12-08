@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,7 +54,7 @@ class NotificationMcpToolTest extends IntegrationTestBase {
   @Test
   void everyReadAnswersItsNotificationsWithWhetherMoreRemain() {
     NotificationCollectionModel plain = notificationMcpTool.listNotifications(true, null, null, null, 0, 500);
-    NotificationCollectionModel byPerson = notificationMcpTool.listNotifications(false, null, "samueltest", null, 0, 500);
+    NotificationCollectionModel byPerson = notificationMcpTool.listNotifications(false, null, "mary", null, 0, 500);
     NotificationCollectionModel byDate = notificationMcpTool.listNotifications(false, null, null, "2026-01-01", 0, 500);
 
     for (NotificationCollectionModel answer : List.of(plain, byPerson, byDate)) {
@@ -82,11 +83,30 @@ class NotificationMcpToolTest extends IntegrationTestBase {
     IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                                                     () -> notificationMcpTool.listNotifications(false,
                                                                                                 null,
-                                                                                                "samueltest",
+                                                                                                "mary",
                                                                                                 "last week",
                                                                                                 0,
                                                                                                 10));
     assertTrue(refused.getMessage().startsWith("since 'last week'"));
+  }
+
+  /**
+   * An unknown person is refused naming the argument and the tool that finds
+   * a username, not answered as an empty list; a known one with a leading @
+   * reads. Mutant: the person not resolved.
+   */
+  @Test
+  void listNotificationsRefusesAnUnknownPerson() {
+    IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                                                    () -> notificationMcpTool.listNotifications(false,
+                                                                                                null,
+                                                                                                "nobody-" + UUID.randomUUID(),
+                                                                                                null,
+                                                                                                0,
+                                                                                                10));
+    assertTrue(refused.getMessage().startsWith("from_user 'nobody-"));
+    assertTrue(refused.getMessage().contains("search_users"));
+    assertNotNull(notificationMcpTool.listNotifications(false, null, "@mary", null, 0, 10).notifications());
   }
 
   @Test
