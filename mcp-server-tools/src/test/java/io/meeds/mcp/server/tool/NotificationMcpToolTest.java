@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,19 +45,21 @@ class NotificationMcpToolTest extends IntegrationTestBase {
 
   /**
    * Every read, plain or filtered on a person or a date, answers its
-   * notifications with whether more remain. Mutant: a read answers a bare
-   * list, which tells a cut read from a finished one by nothing.
+   * notifications in the same envelope with the limit it applied, a limit
+   * over the maximum cut to it; on this empty store nothing remains. Where a
+   * read goes on is pinned in NotificationToolUtilsTest. Mutants: the used
+   * limit the one asked or the default.
    */
   @Test
   void everyReadAnswersItsNotificationsWithWhetherMoreRemain() {
-    NotificationCollectionModel plain = notificationMcpTool.listNotifications(true, null, null, null, 0, 10);
-    NotificationCollectionModel byPerson = notificationMcpTool.listNotifications(false, null, "samueltest", null, 0, 10);
-    NotificationCollectionModel byDate = notificationMcpTool.listNotifications(false, null, null, "2026-01-01", 0, 10);
+    NotificationCollectionModel plain = notificationMcpTool.listNotifications(true, null, null, null, 0, 500);
+    NotificationCollectionModel byPerson = notificationMcpTool.listNotifications(false, null, "samueltest", null, 0, 500);
+    NotificationCollectionModel byDate = notificationMcpTool.listNotifications(false, null, null, "2026-01-01", 0, 500);
 
     for (NotificationCollectionModel answer : List.of(plain, byPerson, byDate)) {
       assertNotNull(answer.notifications());
-      assertEquals(10, answer.usedLimit());
-      assertEquals(answer.hasMore(), answer.nextOffset() != null);
+      assertEquals(100, answer.usedLimit());
+      assertFalse(answer.hasMore());
     }
   }
 
