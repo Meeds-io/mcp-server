@@ -183,4 +183,26 @@ class ToolDefinitionUpgradesTest {
                "the notifications text shipped before EXO-96880 is not replaced");
   }
 
+  /**
+   * The since-days activities tool, which now takes author (EXO-96880),
+   * reaches every booted instance: the text it shipped before is listed as
+   * replaced. Mutant: the digest changed.
+   */
+  @Test
+  void activitiesSinceDaysReplacesTheTextItShippedBeforeTheAuthorFilter() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "get_activities_since_days".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "Retrieve a paginated list of activities (Also Known As 'posts') in a space (or all activities if space_id is null). "
+        + "This will return the posted activities since the number of designated 'days'. At most 100, has_more when more match. "
+        + "Compact items; get_activity for details.";
+    String formerSchema = "{\"type\":\"object\",\"properties\":{\"space_id\":{\"type\":\"integer\"},\"days\":{\"type\":\"integer\"}}}";
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+               "the since-days activities text shipped before EXO-96880 is not replaced");
+  }
+
 }

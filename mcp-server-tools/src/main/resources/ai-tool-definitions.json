@@ -655,10 +655,10 @@
     },
     {
       "name": "get_activities_since_days",
-      "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["days"] },
+      "space_scope": { "space_arg": "space_id", "when_absent": "use_scope", "allowed_args": ["days", "author"] },
       "icon": "fa-stream",
       "title": "Get activities of last days",
-      "description": "Retrieve a paginated list of activities (Also Known As 'posts') in a space (or all activities if space_id is null). This will return the posted activities since the number of designated 'days'. At most 100, has_more when more match. Compact items; get_activity for details.",
+      "description": "Retrieve a paginated list of activities (Also Known As 'posts') in a space (or all activities if space_id is null). This will return the posted activities since the number of designated 'days'. At most 100, has_more when more match. With author, only that person's posts, read past other people's posts, so a busy stream never hides them. Compact items; get_activity for details.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -667,6 +667,10 @@
           },
           "days": {
             "type": "integer"
+          },
+          "author": {
+            "type": "string",
+            "description": "Username of a person: keeps only the posts they wrote, in every space and stream the user can read. Empty or omitted: every person."
           }
         }
       },

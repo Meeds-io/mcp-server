@@ -1,6 +1,12 @@
 {
   "tools": [
     {
+      "name": "get_activities_since_days",
+      "replaced_definitions": [
+        "e8b0fb50e78bd5aa8723f6c523246dd697003ce9d23c936f0771e21d395e04f9"
+      ]
+    },
+    {
       "name": "list_notifications",
       "replaced_definitions": [
         "0f6588072fed00eb3c9e11f9ecc0c5265d50db73621362eb90afc38c5c5bde74"
