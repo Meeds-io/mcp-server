@@ -52,6 +52,7 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserPortalConfigService;
 
 import io.meeds.mcp.server.tool.model.NotificationModel;
+import io.meeds.mcp.server.tool.util.NotificationToolUtils.NotificationScan;
 import io.meeds.portal.permlink.model.PermanentLinkObject;
 import io.meeds.portal.permlink.service.PermanentLinkService;
 import io.meeds.social.activity.plugin.ActivityPermanentLinkPlugin;
@@ -283,7 +284,7 @@ class NotificationToolUtilsTest {
     all.add(notification("sam-1", "samueltest", now - 200_000L));
     all.add(notification("sam-2", "samueltest", now - 300_000L));
 
-    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 0, 100);
+    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 0, 100).notifications();
 
     assertEquals(List.of("sam-1", "sam-2"), found.stream().map(NotificationInfo::getId).toList());
   }
@@ -335,49 +336,71 @@ class NotificationToolUtilsTest {
     }
     AtomicInteger loads = new AtomicInteger();
 
-    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(counting(loader(all), loads),
-                                                                          null,
-                                                                          Instant.ofEpochMilli(since),
-                                                                          0,
-                                                                          100);
+    NotificationScan scan = NotificationToolUtils.scanNotifications(counting(loader(all), loads),
+                                                                    null,
+                                                                    Instant.ofEpochMilli(since),
+                                                                    0,
+                                                                    100);
 
-    assertEquals(List.of("new", "edge"), found.stream().map(NotificationInfo::getId).toList());
+    assertEquals(List.of("new", "edge"), scan.notifications().stream().map(NotificationInfo::getId).toList());
+    assertNull(scan.nextOffset());
     assertEquals(1, loads.get());
   }
 
   /**
-   * The scan reads at most MAX_SCANNED notifications, whatever their number.
-   * Mutant: the bound removed.
+   * The scan reads at most MAX_SCANNED notifications, whatever their number,
+   * and says where it stopped: a read from that offset goes on and finds the
+   * person below the bound. Mutants: the bound removed; no next offset at the
+   * bound; the next read starting again from the top.
    */
   @Test
-  void scanReadsAtMostTheBound() {
+  void aScanCutAtTheBoundSaysWhereToReadOn() {
     List<NotificationInfo> all = new ArrayList<>();
     for (int i = 0; i < NotificationToolUtils.MAX_SCANNED + 500; i++) {
       all.add(notification("n-" + i, i == NotificationToolUtils.MAX_SCANNED + 10 ? "samueltest" : "lea", 1_765_000_000_000L - i));
     }
     AtomicInteger loads = new AtomicInteger();
 
-    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(counting(loader(all), loads), "samueltest", null, 0, 10);
+    NotificationScan first = NotificationToolUtils.scanNotifications(counting(loader(all), loads), "samueltest", null, 0, 10);
 
-    assertTrue(found.isEmpty());
+    assertTrue(first.notifications().isEmpty());
+    assertEquals(NotificationToolUtils.MAX_SCANNED, first.nextOffset());
     assertEquals(NotificationToolUtils.MAX_SCANNED / NotificationToolUtils.SCAN_PAGE_SIZE, loads.get());
+
+    NotificationScan next = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, first.nextOffset(), 10);
+
+    assertEquals(List.of("n-" + (NotificationToolUtils.MAX_SCANNED + 10)),
+                 next.notifications().stream().map(NotificationInfo::getId).toList());
+    assertNull(next.nextOffset());
   }
 
   /**
-   * Offset and limit apply to the matching notifications, not to the scanned
-   * ones. Mutant: the offset applied to the scan.
+   * A scan that fills its limit stops there and gives the position after its
+   * last match, so the next read neither repeats nor skips a match; at the end
+   * of the list it gives none. Mutants: the limit ignored; the next offset
+   * off by one; a next offset at the end of the list.
    */
   @Test
-  void offsetAndLimitApplyToTheMatches() {
+  void aFullPageGivesThePositionAfterItsLastMatch() {
     List<NotificationInfo> all = new ArrayList<>();
     for (int i = 0; i < 20; i++) {
       all.add(notification("n-" + i, i % 2 == 0 ? "samueltest" : "lea", 1_765_000_000_000L - i));
     }
 
-    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 2, 3);
+    NotificationScan first = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 0, 3);
 
-    assertEquals(List.of("n-4", "n-6", "n-8"), found.stream().map(NotificationInfo::getId).toList());
-    assertTrue(NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 50, 3).isEmpty());
+    assertEquals(List.of("n-0", "n-2", "n-4"), first.notifications().stream().map(NotificationInfo::getId).toList());
+    assertEquals(5, first.nextOffset());
+
+    NotificationScan next = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, first.nextOffset(), 3);
+
+    assertEquals(List.of("n-6", "n-8", "n-10"), next.notifications().stream().map(NotificationInfo::getId).toList());
+
+    NotificationScan last = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 15, 10);
+
+    assertEquals(List.of("n-16", "n-18"), last.notifications().stream().map(NotificationInfo::getId).toList());
+    assertNull(last.nextOffset());
+    assertNull(NotificationToolUtils.scanNotifications(loader(all), null, null, 19, 1).nextOffset());
   }
 
   /**
