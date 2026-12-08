@@ -25,16 +25,21 @@ import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * A page of a filtered read of the user's notifications, saying where the
- * next read starts when notifications may remain.
+ * A page of the user's notifications, saying where the next read starts when
+ * notifications may remain.
  *
- * @param notifications the matching notifications, most recent first
+ * @param notifications the notifications found, most recent first
+ * @param usedLimit     the largest number of notifications the call returns
+ * @param hasMore       whether notifications may remain below the ones read
  * @param nextOffset    the offset that reads on from where this read stopped,
- *                      absent once the date bound or the end of the list was
- *                      reached
+ *                      absent when no notification remains to read
  */
 public record NotificationCollectionModel(
                                           List<NotificationModel> notifications,
+                                          @JsonProperty("used_limit")
+                                          int usedLimit,
+                                          @JsonProperty("has_more")
+                                          boolean hasMore,
                                           @JsonProperty("next_offset")
                                           @JsonInclude(value = Include.NON_NULL)
                                           Integer nextOffset) {
