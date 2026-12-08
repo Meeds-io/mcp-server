@@ -105,6 +105,9 @@ public class ActivityMcpTool implements McpToolPlugin {
 
   private static final int        MAX_TO_LOAD              = 100;
 
+  /** How many activities a read limited to one author scans at most. */
+  private static final int        MAX_SCANNED_FOR_AUTHOR   = 1000;
+
   private static final String     ACTIVITY_ACCESS_DENIED   = "Activity with id '%s' isn't accessible for user";
 
   private static final String     ACTIVITY_NOT_FOUND       =
@@ -192,22 +195,28 @@ public class ActivityMcpTool implements McpToolPlugin {
    * activity of the stream and says {@code has_more} only when that one
    * exists and is updated since then too. An activity deleted between the
    * listing of its id and its read is skipped, and each activity is read
-   * once, so none is listed empty.
+   * once, so none is listed empty. With an author, it keeps that person's
+   * posts only and reads on, up to {@link #MAX_SCANNED_FOR_AUTHOR} activities,
+   * until {@link #MAX_TO_LOAD} of them are found, so other people's posts
+   * never hide that person's.
    *
    * @param spaceId restrict to one space, or null for every stream the user
    *                  sees
    * @param days    the number of days to look back, from midnight of the
    *                  user's day in their time zone, see {@link #getSinceStart(long)}
+   * @param author  the username of the person whose posts to keep, or empty
+   *                  for every person
    * @return the activities updated since then, at most {@link #MAX_TO_LOAD}
    * @throws IllegalAccessException  when the user can't view the space
-   * @throws ObjectNotFoundException when the space doesn't exist
+   * @throws ObjectNotFoundException when the space or the author doesn't exist
    */
   @SneakyThrows
-  public ActivityCollectionModel getActivitiesSinceDays(Long spaceId, Long days) throws IllegalAccessException, // NOSONAR
-                                                                                 ObjectNotFoundException {
+  public ActivityCollectionModel getActivitiesSinceDays(Long spaceId, Long days, String author) throws IllegalAccessException, // NOSONAR
+                                                                                                ObjectNotFoundException {
     org.exoplatform.services.security.Identity currentUser = getCurrentUserAclIdentity();
     String currentUsername = currentUser.getUserId();
     Identity currentUserIdentity = identityManager.getOrCreateUserIdentity(currentUsername);
+    String authorId = getAuthorIdentityId(author);
     ActivityFilter activityFilter = new ActivityFilter();
     if (spaceId != null && spaceId > 0) {
       Space space = spaceService.getSpaceById(spaceId);
@@ -226,10 +235,11 @@ public class ActivityMcpTool implements McpToolPlugin {
 
     RealtimeListAccess<ExoSocialActivity> listAccess = activityManager.getActivitiesByFilterWithListAccess(currentUserIdentity,
                                                                                                           activityFilter);
+    int maxToScan = authorId == null ? MAX_TO_LOAD : MAX_SCANNED_FOR_AUTHOR;
     List<ActivitySummaryModel> result = new ArrayList<>();
     int offset = 0;
     int limit = DEFAULT_LIMIT;
-    while (offset < MAX_TO_LOAD) {
+    while (offset < maxToScan && result.size() < MAX_TO_LOAD) {
       List<String> activityIds = listAccess.loadIdsAsList(offset, limit);
       if (CollectionUtils.isEmpty(activityIds)) {
         break;
@@ -243,13 +253,36 @@ public class ActivityMcpTool implements McpToolPlugin {
         break;
       }
       activities.stream()
+                .filter(a -> authorId == null || authorId.equals(a.getPosterId()))
+                .limit((long) MAX_TO_LOAD - result.size())
                 .map(this::toActivitySummaryModel)
                 .filter(Objects::nonNull)
                 .forEach(result::add);
       offset += limit;
     }
-    boolean hasMore = offset >= MAX_TO_LOAD && hasActivitySince(listAccess, MAX_TO_LOAD, sinceTimestamp);
+    boolean hasMore = authorId == null ? offset >= MAX_TO_LOAD && hasActivitySince(listAccess, MAX_TO_LOAD, sinceTimestamp)
+                                       : result.size() >= MAX_TO_LOAD
+                                           || offset >= maxToScan && hasActivitySince(listAccess, maxToScan, sinceTimestamp);
     return new ActivityCollectionModel(result, MAX_TO_LOAD, hasMore, null);
+  }
+
+  /**
+   * Resolves the person whose posts a read keeps.
+   *
+   * @param author the username, with or without a leading {@code @}, or empty
+   * @return the person's identity id, or null when no author was given
+   * @throws ObjectNotFoundException when no user has that username
+   */
+  private String getAuthorIdentityId(String author) throws ObjectNotFoundException {
+    if (StringUtils.isBlank(author)) {
+      return null;
+    }
+    String username = StringUtils.removeStart(author.trim(), "@");
+    Identity authorIdentity = identityManager.getOrCreateUserIdentity(username);
+    if (authorIdentity == null) {
+      throw new ObjectNotFoundException("User '%s' doesn't exist. Use search_users to find a valid username.".formatted(author));
+    }
+    return authorIdentity.getId();
   }
 
   /**
