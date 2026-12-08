@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.tool;
 
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
+import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.MAX_LIMIT;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.util.McpToolUtils.markdownToHtml;
 
@@ -238,7 +239,9 @@ public class ActivityMcpTool implements McpToolPlugin {
     int maxToScan = authorId == null ? MAX_TO_LOAD : MAX_SCANNED_FOR_AUTHOR;
     List<ActivitySummaryModel> result = new ArrayList<>();
     int offset = 0;
-    int limit = DEFAULT_LIMIT;
+    // A read limited to one author scans up to MAX_SCANNED_FOR_AUTHOR
+    // activities: it loads them by pages of MAX_LIMIT, not of ten
+    int limit = authorId == null ? DEFAULT_LIMIT : MAX_LIMIT;
     while (offset < maxToScan && result.size() < MAX_TO_LOAD) {
       List<String> activityIds = listAccess.loadIdsAsList(offset, limit);
       if (CollectionUtils.isEmpty(activityIds)) {
