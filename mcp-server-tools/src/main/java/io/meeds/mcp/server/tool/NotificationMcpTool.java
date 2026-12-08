@@ -43,12 +43,14 @@ import org.exoplatform.commons.api.notification.service.setting.UserSettingServi
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
+import io.meeds.mcp.server.tool.model.NotificationCollectionModel;
 import io.meeds.mcp.server.tool.model.NotificationCountModel;
 import io.meeds.mcp.server.tool.model.NotificationModel;
 import io.meeds.mcp.server.tool.model.NotificationSettingsModel;
 import io.meeds.mcp.server.tool.model.NotificationSettingsModel.NotificationChannelModel;
 import io.meeds.mcp.server.tool.model.NotificationSettingsModel.NotificationPluginModel;
 import io.meeds.mcp.server.tool.util.NotificationToolUtils;
+import io.meeds.mcp.server.tool.util.NotificationToolUtils.NotificationScan;
 import io.meeds.portal.permlink.service.PermanentLinkService;
 
 @Service
@@ -77,9 +79,10 @@ public class NotificationMcpTool implements McpToolPlugin {
 
   /**
    * Lists the current user's web notifications, most recent first. With a
-   * person or a date bound, the whole list is scanned (at most
-   * {@link NotificationToolUtils#MAX_SCANNED} notifications), so notifications
-   * from other people never hide that person's.
+   * person or a date bound, the whole list is scanned from the offset (at most
+   * {@link NotificationToolUtils#MAX_SCANNED} notifications per call), so
+   * notifications from other people never hide that person's, and the answer
+   * says where the next call goes on when notifications may remain below.
    *
    * @param onlyUnread true to keep only unread notifications
    * @param plugin a notification plugin id to keep only that type, or empty
@@ -87,20 +90,23 @@ public class NotificationMcpTool implements McpToolPlugin {
    *          creator, inviter…), or empty for every person
    * @param since an ISO-8601 date or date-time: the oldest notification kept,
    *          or empty for no bound
-   * @param offset how many notifications (matching ones, when filtered) to
-   *          skip
+   * @param offset how many notifications to skip; with a person or a date
+   *          bound, the position in the whole list where the scan starts, as
+   *          a previous answer's next_offset gives it
    * @param limit how many notifications to return, at most
    *          {@link io.meeds.mcp.server.tool.util.McpToolPluginUtils#MAX_LIMIT}
-   * @return the notifications
+   * @return the notifications as a list; with a person or a date bound, a
+   *         {@link NotificationCollectionModel} holding them and the offset
+   *         of the next read when notifications may remain
    * @throws IllegalArgumentException when since is no ISO-8601 date or
    *           date-time
    */
-  public List<NotificationModel> listNotifications(Boolean onlyUnread,
-                                                   String plugin,
-                                                   String fromUser,
-                                                   String since,
-                                                   Integer offset,
-                                                   Integer limit) {
+  public Object listNotifications(Boolean onlyUnread,
+                                  String plugin,
+                                  String fromUser,
+                                  String since,
+                                  Integer offset,
+                                  Integer limit) {
     String currentUsername = getCurrentUserName();
     List<PluginKey> pluginKeys = StringUtils.isBlank(plugin) ? Collections.emptyList()
                                                              : List.of(PluginKey.key(plugin));
@@ -110,21 +116,29 @@ public class NotificationMcpTool implements McpToolPlugin {
     }
     String person = StringUtils.isBlank(fromUser) ? null : StringUtils.removeStart(fromUser.trim(), "@");
     Instant sinceInstant = StringUtils.isBlank(since) ? null : parseInstantArgument("since", since);
-    int pageOffset = getInteger(offset, DEFAULT_OFFSET);
+    int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
-    List<NotificationInfo> notificationInfos;
     if (person == null && sinceInstant == null) {
-      notificationInfos = webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit);
-    } else {
-      notificationInfos = NotificationToolUtils.scanNotifications((scanOffset,
-                                                                   scanLimit) -> webNotificationService.getNotificationInfos(filter,
-                                                                                                                             scanOffset,
-                                                                                                                             scanLimit),
-                                                                  person,
-                                                                  sinceInstant,
-                                                                  pageOffset,
-                                                                  pageLimit);
+      return toNotificationModels(webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit));
     }
+    NotificationScan scan = NotificationToolUtils.scanNotifications((scanOffset,
+                                                                     scanLimit) -> webNotificationService.getNotificationInfos(filter,
+                                                                                                                               scanOffset,
+                                                                                                                               scanLimit),
+                                                                    person,
+                                                                    sinceInstant,
+                                                                    pageOffset,
+                                                                    pageLimit);
+    return new NotificationCollectionModel(toNotificationModels(scan.notifications()), scan.nextOffset());
+  }
+
+  /**
+   * Maps notifications to the model the tools answer.
+   *
+   * @param notificationInfos the notifications
+   * @return their models, in the same order
+   */
+  private List<NotificationModel> toNotificationModels(List<NotificationInfo> notificationInfos) {
     return notificationInfos.stream()
                             .map(notification -> NotificationToolUtils.toNotificationModel(webNotificationService,
                                                                                                 permanentLinkService,
