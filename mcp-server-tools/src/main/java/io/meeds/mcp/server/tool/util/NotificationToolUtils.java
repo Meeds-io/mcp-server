@@ -239,7 +239,26 @@ public class NotificationToolUtils {
   }
 
   /**
-   * The result of a filtered read of the user's notifications.
+   * Reads one page of the user's notifications, unfiltered: a full page may
+   * have more notifications below it, a short one ends the list.
+   *
+   * @param pageLoader loads a page of the user's notifications, most recent
+   *          first, from an offset and a limit
+   * @param offset how many notifications to skip
+   * @param limit how many notifications to return at most
+   * @return the page, and the offset of the next page when it is full
+   */
+  public static NotificationScan readPage(BiFunction<Integer, Integer, List<NotificationInfo>> pageLoader, int offset, int limit) {
+    List<NotificationInfo> page = pageLoader.apply(offset, limit);
+    if (page == null) {
+      page = List.of();
+    }
+    boolean full = page.size() >= limit && (long) offset + limit <= Integer.MAX_VALUE;
+    return new NotificationScan(page, full ? offset + limit : null);
+  }
+
+  /**
+   * The result of a read of the user's notifications.
    *
    * @param notifications the matching notifications, most recent first
    * @param nextOffset the position in the user's whole list the next read
