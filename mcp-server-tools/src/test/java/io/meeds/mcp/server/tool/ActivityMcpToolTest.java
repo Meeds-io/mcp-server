@@ -55,7 +55,12 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
+import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.ActivityManager;
+import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
@@ -88,6 +93,12 @@ class ActivityMcpToolTest extends IntegrationTestBase {
 
   @Autowired
   private ActivityManager      activityManager;
+
+  @Autowired
+  private IdentityManager      identityManager;
+
+  @Autowired
+  private SpaceService         spaceService;
 
   @Test
   void createGetUpdateAndDeleteActivity() throws Exception { // NOSONAR
@@ -582,7 +593,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
   void getActivitiesSinceDays() throws Exception { // NOSONAR
     activityMcpTool.createActivity(null, "Recent activity", null);
 
-    ActivityCollectionModel activities = activityMcpTool.getActivitiesSinceDays(null, 1L);
+    ActivityCollectionModel activities = activityMcpTool.getActivitiesSinceDays(null, 1L, null);
 
     assertNotNull(activities.activities());
   }
@@ -667,7 +678,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
       doReturn(midnightActivity).when(midnightActivityManager).getActivity(boundary);
       ReflectionTestUtils.setField(activityMcpTool, "activityManager", midnightActivityManager);
 
-      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
       assertTrue(result.activities().stream().anyMatch(a -> a.id() == boundaryId));
     } finally {
@@ -702,7 +713,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
       doReturn(midnightActivity).when(midnightActivityManager).getActivity(next);
       ReflectionTestUtils.setField(activityMcpTool, "activityManager", midnightActivityManager);
 
-      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
       assertEquals(100, result.activities().size());
       assertTrue(result.hasMore());
@@ -722,7 +733,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
       activityMcpTool.createActivity(space.getSpaceId(), "Bounded activity " + i, null);
     }
 
-    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
     assertEquals(100, result.activities().size());
     assertEquals(100, result.usedLimit());
@@ -746,7 +757,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
       activityMcpTool.createActivity(space.getSpaceId(), "Exactly bounded activity " + i, null);
     }
 
-    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
     assertEquals(100, result.activities().size());
     assertFalse(result.hasMore());
@@ -775,7 +786,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     doReturn(oldActivity).when(agingActivityManager).getActivity(next);
     ReflectionTestUtils.setField(activityMcpTool, "activityManager", agingActivityManager);
     try {
-      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
       assertEquals(100, result.activities().size());
       assertTrue(result.activities().stream().noneMatch(a -> a.id() == nextId));
@@ -797,7 +808,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
       activityMcpTool.createActivity(space.getSpaceId(), "Recent activity " + i, null);
     }
 
-    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+    ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
     assertEquals(10, result.activities().size());
     assertFalse(result.hasMore());
@@ -817,7 +828,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     doReturn(null).when(deletingActivityManager).getActivity(String.valueOf(gone.id()));
     ReflectionTestUtils.setField(activityMcpTool, "activityManager", deletingActivityManager);
     try {
-      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
       assertEquals(List.of(kept.id()), result.activities().stream().map(ActivitySummaryModel::id).toList());
     } finally {
@@ -840,7 +851,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     doReturn(goneActivity).doReturn(null).when(deletingActivityManager).getActivity(goneId);
     ReflectionTestUtils.setField(activityMcpTool, "activityManager", deletingActivityManager);
     try {
-      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L);
+      ActivityCollectionModel result = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, null);
 
       assertFalse(result.activities().contains(null));
       assertEquals(List.of(gone.id(), kept.id()), result.activities().stream().map(ActivitySummaryModel::id).toList());
@@ -972,6 +983,74 @@ class ActivityMcpToolTest extends IntegrationTestBase {
 
     assertThrows(ObjectNotFoundException.class,
                  () -> activityMcpTool.removeImageFromComment(activity.id(), null));
+  }
+
+  /**
+   * With an author, the read keeps that person's posts only, and finds one
+   * below more than a page of another person's posts in the period
+   * (EXO-96880). Mutants: the author filter removed; the scan kept to one
+   * page of {@code MAX_TO_LOAD} activities.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void getActivitiesSinceDaysKeepsTheAuthorsPostsBelowAFloodFromSomeoneElse() throws Exception {
+    SpaceModel space = createTestSpace();
+    long maryPostId = postAs("mary", space, "Team meeting update");
+    for (int i = 0; i <= McpToolPluginUtils.MAX_LIMIT; i++) {
+      activityMcpTool.createActivity(space.getSpaceId(), "John's post " + i, null);
+    }
+
+    ActivityCollectionModel mary = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, "mary");
+    ActivityCollectionModel atMary = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, "@mary");
+    ActivityCollectionModel john = activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, USERNAME);
+
+    assertEquals(List.of(maryPostId), mary.activities().stream().map(ActivitySummaryModel::id).toList());
+    assertFalse(mary.hasMore());
+    assertEquals(List.of(maryPostId), atMary.activities().stream().map(ActivitySummaryModel::id).toList());
+    assertTrue(john.activities().stream().noneMatch(a -> a.id() == maryPostId));
+    assertFalse(john.activities().isEmpty());
+  }
+
+  /**
+   * An empty author, as a model sends it, reads as omitted, and an unknown one
+   * is refused naming the tool that finds a username. Mutant: a blank author
+   * resolved as a username.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void getActivitiesSinceDaysReadsAnEmptyAuthorAsOmittedAndRefusesAnUnknownOne() throws Exception {
+    SpaceModel space = createTestSpace();
+    long maryPostId = postAs("mary", space, "Posted by mary");
+
+    assertTrue(activityMcpTool.getActivitiesSinceDays(space.getSpaceId(), 1L, " ")
+                              .activities()
+                              .stream()
+                              .anyMatch(a -> a.id() == maryPostId));
+    ObjectNotFoundException refused = assertThrows(ObjectNotFoundException.class,
+                                                   () -> activityMcpTool.getActivitiesSinceDays(space.getSpaceId(),
+                                                                                                1L,
+                                                                                                "nobody-" + UUID.randomUUID()));
+    assertTrue(refused.getMessage().contains("search_users"));
+  }
+
+  /**
+   * Posts an activity in a space as another user.
+   *
+   * @param username the poster
+   * @param space the space
+   * @param title the activity's text
+   * @return the activity's id
+   */
+  private long postAs(String username, SpaceModel space, String title) {
+    Space storedSpace = spaceService.getSpaceById(space.getSpaceId());
+    Identity spaceIdentity = identityManager.getOrCreateSpaceIdentity(storedSpace.getPrettyName());
+    ExoSocialActivity activity = new ExoSocialActivityImpl();
+    activity.setTitle(title);
+    activity.setUserId(identityManager.getOrCreateUserIdentity(username).getId());
+    activityManager.saveActivityNoReturn(spaceIdentity, activity);
+    return Long.parseLong(activity.getId());
   }
 
   private SpaceModel createTestSpace() throws Exception { // NOSONAR
