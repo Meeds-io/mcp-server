@@ -19,6 +19,10 @@
 package io.meeds.mcp.server.tool.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
@@ -51,5 +55,29 @@ class McpToolPluginUtilsTest {
     assertEquals(10, McpToolPluginUtils.clampLimit(null, 10));
     assertEquals(10, McpToolPluginUtils.clampLimit(0, 10));
     assertEquals(10, McpToolPluginUtils.clampLimit(-5, 10));
+  }
+
+  /**
+   * A date-time with an offset names that instant.
+   */
+  @Test
+  void readsADateTimeWithAnOffset() {
+    assertEquals(Instant.parse("2026-12-01T08:00:00Z"),
+                 McpToolPluginUtils.parseInstantArgument("since", " 2026-12-01T09:00+01:00 "));
+  }
+
+  /**
+   * An unreadable date bound is refused naming the argument as the agent sent
+   * it and what to send instead, for each tool that reads one.
+   */
+  @Test
+  void refusesAnUnreadableDateNamingTheArgument() {
+    IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                                                    () -> McpToolPluginUtils.parseInstantArgument("since", "last week"));
+    assertEquals("since 'last week' isn't an ISO-8601 date or date-time: send for instance 2026-12-01 or 2026-12-01T09:00+01:00.",
+                 refused.getMessage());
+    assertTrue(assertThrows(IllegalArgumentException.class,
+                            () -> McpToolPluginUtils.parseInstantArgument("joined_since", "soon")).getMessage()
+                                                                                                    .startsWith("joined_since 'soon'"));
   }
 }
