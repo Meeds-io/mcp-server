@@ -405,6 +405,49 @@ class NotificationToolUtilsTest {
   }
 
   /**
+   * A plain read says more may remain after a full page, at the offset after
+   * it, and nothing after a short one. Mutants: a full page read as the end;
+   * a short page read as full; the next offset off by one.
+   */
+  @Test
+  void aPlainReadGivesTheNextOffsetAfterAFullPageOnly() {
+    List<NotificationInfo> all = new ArrayList<>();
+    for (int i = 0; i < 25; i++) {
+      all.add(notification("n-" + i, "lea", 1_765_000_000_000L - i));
+    }
+
+    NotificationScan full = NotificationToolUtils.readPage(loader(all), 10, 10);
+    NotificationScan exact = NotificationToolUtils.readPage(loader(all), 15, 10);
+    NotificationScan shortPage = NotificationToolUtils.readPage(loader(all), 20, 10);
+
+    assertEquals("n-10", full.notifications().get(0).getId());
+    assertEquals(20, full.nextOffset());
+    assertEquals(10, exact.notifications().size());
+    assertEquals(25, exact.nextOffset());
+    assertEquals(5, shortPage.notifications().size());
+    assertNull(shortPage.nextOffset());
+  }
+
+  /**
+   * A plain read near the largest integer says nothing remains instead of a
+   * wrapped, negative offset, and a page the store answers as null is an
+   * empty one. Mutants: the next offset computed in int; the null page read
+   * as is.
+   */
+  @Test
+  void aPlainReadEndsAtTheLargestIntegerAndOnANullPage() {
+    List<NotificationInfo> full = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      full.add(notification("n-" + i, "lea", 1_765_000_000_000L - i));
+    }
+
+    assertNull(NotificationToolUtils.readPage((offset, limit) -> full, Integer.MAX_VALUE - 5, 10).nextOffset());
+    NotificationScan none = NotificationToolUtils.readPage((offset, limit) -> null, 0, 10);
+    assertTrue(none.notifications().isEmpty());
+    assertNull(none.nextOffset());
+  }
+
+  /**
    * An offset near the largest integer reads what remains and says nothing
    * remains, instead of answering the same offset again forever. Mutant: the
    * scan's end computed in int, which wraps.
