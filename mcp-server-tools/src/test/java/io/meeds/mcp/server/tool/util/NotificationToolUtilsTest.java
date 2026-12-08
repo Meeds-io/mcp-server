@@ -376,8 +376,9 @@ class NotificationToolUtilsTest {
 
   /**
    * A scan that fills its limit stops there and gives the position after its
-   * last match, so the next read neither repeats nor skips a match; at the end
-   * of the list it gives none. Mutants: the limit ignored; the next offset
+   * last match, so on a list that does not change between the reads the next
+   * read neither repeats nor skips a match; at the end of the list it gives
+   * none. Mutants: the limit ignored; the next offset
    * off by one; a next offset at the end of the list.
    */
   @Test
@@ -401,6 +402,21 @@ class NotificationToolUtilsTest {
     assertEquals(List.of("n-16", "n-18"), last.notifications().stream().map(NotificationInfo::getId).toList());
     assertNull(last.nextOffset());
     assertNull(NotificationToolUtils.scanNotifications(loader(all), null, null, 19, 1).nextOffset());
+  }
+
+  /**
+   * An offset near the largest integer reads what remains and says nothing
+   * remains, instead of answering the same offset again forever. Mutant: the
+   * scan's end computed in int, which wraps.
+   */
+  @Test
+  void anOffsetNearTheLargestIntegerEndsTheRead() {
+    List<NotificationInfo> all = List.of(notification("n-0", "samueltest", 1_765_000_000_000L));
+
+    NotificationScan scan = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, Integer.MAX_VALUE - 10, 10);
+
+    assertTrue(scan.notifications().isEmpty());
+    assertNull(scan.nextOffset());
   }
 
   /**
