@@ -19,7 +19,6 @@
 package io.meeds.mcp.server.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,27 +42,22 @@ class NotificationMcpToolTest extends IntegrationTestBase {
   @Autowired
   private NotificationMcpTool    notificationMcpTool;
 
-  @Test
-  void listNotifications() {
-    Object notifications = notificationMcpTool.listNotifications(true, null, null, null, 0, 10);
-
-    assertInstanceOf(List.class, notifications);
-  }
-
   /**
-   * A read filtered on a person or a date answers its notifications with the
-   * offset to read on, while the plain read keeps its bare list. Mutant: the
-   * filtered read answers a bare list, which tells a cut scan from a finished
-   * one by nothing.
+   * Every read, plain or filtered on a person or a date, answers its
+   * notifications with whether more remain. Mutant: a read answers a bare
+   * list, which tells a cut read from a finished one by nothing.
    */
   @Test
-  void aFilteredReadAnswersItsNotificationsWithWhereToReadOn() {
-    Object byPerson = notificationMcpTool.listNotifications(false, null, "samueltest", null, 0, 10);
-    Object byDate = notificationMcpTool.listNotifications(false, null, null, "2026-01-01", 0, 10);
+  void everyReadAnswersItsNotificationsWithWhetherMoreRemain() {
+    NotificationCollectionModel plain = notificationMcpTool.listNotifications(true, null, null, null, 0, 10);
+    NotificationCollectionModel byPerson = notificationMcpTool.listNotifications(false, null, "samueltest", null, 0, 10);
+    NotificationCollectionModel byDate = notificationMcpTool.listNotifications(false, null, null, "2026-01-01", 0, 10);
 
-    assertInstanceOf(NotificationCollectionModel.class, byPerson);
-    assertInstanceOf(NotificationCollectionModel.class, byDate);
-    assertNotNull(((NotificationCollectionModel) byPerson).notifications());
+    for (NotificationCollectionModel answer : List.of(plain, byPerson, byDate)) {
+      assertNotNull(answer.notifications());
+      assertEquals(10, answer.usedLimit());
+      assertEquals(answer.hasMore(), answer.nextOffset() != null);
+    }
   }
 
   /**

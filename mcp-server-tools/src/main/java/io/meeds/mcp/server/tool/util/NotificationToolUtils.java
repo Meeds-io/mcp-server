@@ -209,7 +209,7 @@ public class NotificationToolUtils {
                                                    int limit) {
     List<NotificationInfo> matches = new ArrayList<>();
     int position = scanStart;
-    int end = scanStart + MAX_SCANNED;
+    int end = (int) Math.min(Integer.MAX_VALUE, (long) scanStart + MAX_SCANNED);
     while (position < end) {
       int requested = Math.min(SCAN_PAGE_SIZE, end - position);
       List<NotificationInfo> page = pageLoader.apply(position, requested);
