@@ -183,60 +183,79 @@ public class NotificationToolUtils {
   }
 
   /**
-   * Reads the user's notifications, most recent first, keeping those from a
-   * person and on or after an instant. It scans pages of the whole list, so
-   * notifications from other people never hide the person's, and stops at the
-   * first notification older than the instant, or after {@link #MAX_SCANNED}
-   * notifications.
+   * Reads the user's notifications, most recent first, from a position in the
+   * whole list, keeping those from a person and on or after an instant. It
+   * scans pages of the whole list, so notifications from other people never
+   * hide the person's, and stops at the first notification older than the
+   * instant, at the end of the list, once limit notifications match, or after
+   * {@link #MAX_SCANNED} notifications. The position where it stopped is
+   * returned when notifications may remain below it, so a next read goes on
+   * from there instead of scanning the same notifications again.
    *
    * @param pageLoader loads a page of the user's notifications, most recent
    *          first, from an offset and a limit
    * @param fromUser the person's username, or null to keep every person
    * @param since the oldest instant kept, or null for no bound
-   * @param offset how many matching notifications to skip
+   * @param scanStart the position in the user's whole list where the scan
+   *          starts
    * @param limit how many matching notifications to return at most
-   * @return the matching notifications of the requested page
+   * @return the matching notifications, and the position the next read starts
+   *         from, null when the instant or the end of the list was reached
    */
-  public static List<NotificationInfo> scanNotifications(BiFunction<Integer, Integer, List<NotificationInfo>> pageLoader,
-                                                         String fromUser,
-                                                         Instant since,
-                                                         int offset,
-                                                         int limit) {
+  public static NotificationScan scanNotifications(BiFunction<Integer, Integer, List<NotificationInfo>> pageLoader,
+                                                   String fromUser,
+                                                   Instant since,
+                                                   int scanStart,
+                                                   int limit) {
     List<NotificationInfo> matches = new ArrayList<>();
-    int wanted = offset + limit;
-    for (int scanned = 0; scanned < MAX_SCANNED && matches.size() < wanted; scanned += SCAN_PAGE_SIZE) {
-      List<NotificationInfo> page = pageLoader.apply(scanned, SCAN_PAGE_SIZE);
+    int position = scanStart;
+    int end = scanStart + MAX_SCANNED;
+    while (position < end) {
+      int requested = Math.min(SCAN_PAGE_SIZE, end - position);
+      List<NotificationInfo> page = pageLoader.apply(position, requested);
       if (page == null || page.isEmpty()) {
-        break;
+        return new NotificationScan(matches, null);
       }
-      for (NotificationInfo notification : page) {
+      boolean lastPage = page.size() < requested;
+      for (int index = 0; index < page.size(); index++) {
+        NotificationInfo notification = page.get(index);
         if (since != null && notification.getLastModifiedDate() < since.toEpochMilli()) {
-          return cutPage(matches, offset, limit);
+          return new NotificationScan(matches, null);
         }
+        position++;
         if (fromUser == null || isFromPerson(notification, fromUser)) {
           matches.add(notification);
+          if (matches.size() >= limit) {
+            boolean listEnded = lastPage && index == page.size() - 1;
+            return new NotificationScan(matches, listEnded ? null : position);
+          }
         }
       }
-      if (page.size() < SCAN_PAGE_SIZE) {
-        break;
+      if (lastPage) {
+        return new NotificationScan(matches, null);
       }
     }
-    return cutPage(matches, offset, limit);
+    return new NotificationScan(matches, position);
   }
 
   /**
-   * Cuts a page out of the matching notifications.
+   * The result of a filtered read of the user's notifications.
    *
-   * @param matches the matching notifications, most recent first
-   * @param offset how many to skip
-   * @param limit how many to return at most
-   * @return the page
+   * @param notifications the matching notifications, most recent first
+   * @param nextOffset the position in the user's whole list the next read
+   *          starts from, null when no notification remains to scan
    */
-  private static List<NotificationInfo> cutPage(List<NotificationInfo> matches, int offset, int limit) {
-    if (offset >= matches.size()) {
-      return List.of();
+  public record NotificationScan(List<NotificationInfo> notifications, Integer nextOffset) {
+
+    /**
+     * Copies the notifications, so the result cannot be changed afterwards.
+     *
+     * @param notifications the matching notifications, most recent first
+     * @param nextOffset the position the next read starts from, or null
+     */
+    public NotificationScan {
+      notifications = List.copyOf(notifications);
     }
-    return List.copyOf(matches.subList(offset, Math.min(matches.size(), offset + limit)));
   }
 
 }
