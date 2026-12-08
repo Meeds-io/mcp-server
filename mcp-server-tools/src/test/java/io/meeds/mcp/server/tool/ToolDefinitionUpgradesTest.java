@@ -158,4 +158,29 @@ class ToolDefinitionUpgradesTest {
                "the space-members text shipped before EXO-96624 is not replaced");
   }
 
+  /**
+   * The notifications tool, which now takes from_user and since (EXO-96880),
+   * reaches every booted instance: the text it shipped before is listed as
+   * replaced. Mutant: the digest changed.
+   */
+  @Test
+  void notificationsReplacesTheTextItShippedBeforeThePersonFilter() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "list_notifications".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "Retrieve the current user's web notifications, most recent first. Optionally return only unread ones "
+        + "or filter by a notification plugin type (see get_notification_settings for valid plugin ids).";
+    String formerSchema = "{\"type\":\"object\",\"properties\":{"
+        + "\"only_unread\":{\"type\":\"boolean\",\"description\":\"When true, return only unread notifications\"},"
+        + "\"plugin\":{\"type\":\"string\",\"description\":\"Optional notification plugin/type id to filter on\"},"
+        + "\"offset\":{\"type\":\"integer\",\"description\":\"Offset of notifications to retrieve\"},"
+        + "\"limit\":{\"type\":\"integer\",\"description\":\"Limit of notifications to retrieve (max 100)\"}}}";
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+               "the notifications text shipped before EXO-96880 is not replaced");
+  }
+
 }

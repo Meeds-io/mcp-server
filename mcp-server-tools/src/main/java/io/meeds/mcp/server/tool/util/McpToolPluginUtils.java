@@ -18,10 +18,18 @@
  */
 package io.meeds.mcp.server.tool.util;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.Locale;
+import java.util.TimeZone;
 
 import org.exoplatform.services.security.Identity;
 
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.html.model.HtmlTransformerContext;
 import io.meeds.social.html.utils.HtmlUtils;
 
@@ -88,6 +96,37 @@ public class McpToolPluginUtils {
   public static String transformHtmlContent(String htmlText, Identity aclIdentity, Locale locale) {
     HtmlTransformerContext htmlContext = new HtmlTransformerContext(aclIdentity, locale);
     return HtmlUtils.transform(htmlText, htmlContext);
+  }
+
+  /**
+   * Reads a date bound a tool received: a date is the start of that day in the
+   * user's time zone (the server's when the profile sets none), a date-time
+   * without an offset is in that zone too.
+   *
+   * @param argumentName the argument's name, as the agent sends it
+   * @param value the ISO-8601 date or date-time
+   * @return the instant it names
+   * @throws IllegalArgumentException when it is no ISO-8601 date or date-time,
+   *           naming the argument and what to send
+   */
+  public static Instant parseInstantArgument(String argumentName, String value) {
+    String trimmed = value.trim();
+    try {
+      return OffsetDateTime.parse(trimmed).toInstant();
+    } catch (DateTimeParseException e) { // NOSONAR - a zone-less value is tried next
+      TimeZone timeZone = McpToolUtils.getUserTimeZone();
+      ZoneId zone = timeZone == null ? ZoneId.systemDefault() : timeZone.toZoneId();
+      try {
+        return LocalDateTime.parse(trimmed).atZone(zone).toInstant();
+      } catch (DateTimeParseException e2) { // NOSONAR - a date is tried next
+        try {
+          return LocalDate.parse(trimmed).atStartOfDay(zone).toInstant();
+        } catch (DateTimeParseException e3) { // NOSONAR - reported to the caller below
+          throw new IllegalArgumentException(("%s '%s' isn't an ISO-8601 date or date-time: "
+              + "send for instance 2026-12-01 or 2026-12-01T09:00+01:00.").formatted(argumentName, value));
+        }
+      }
+    }
   }
 
 }
