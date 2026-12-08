@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.tool;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,9 +44,35 @@ class NotificationMcpToolTest extends IntegrationTestBase {
 
   @Test
   void listNotifications() {
-    List<NotificationModel> notifications = notificationMcpTool.listNotifications(true, null, 0, 10);
+    List<NotificationModel> notifications = notificationMcpTool.listNotifications(true, null, null, null, 0, 10);
 
     assertNotNull(notifications);
+  }
+
+  /**
+   * An empty person and an empty date bound, as a model sends them, read as
+   * omitted: the plain read answers. Mutant: an empty since parsed.
+   */
+  @Test
+  void listNotificationsReadsEmptyFiltersAsOmitted() {
+    assertEquals(notificationMcpTool.listNotifications(false, null, null, null, 0, 10),
+                 notificationMcpTool.listNotifications(false, "", " ", "", 0, 10));
+  }
+
+  /**
+   * An unreadable date bound is refused naming the argument, not answered as
+   * an empty list.
+   */
+  @Test
+  void listNotificationsRefusesAnUnreadableSince() {
+    IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                                                    () -> notificationMcpTool.listNotifications(false,
+                                                                                                null,
+                                                                                                "samueltest",
+                                                                                                "last week",
+                                                                                                0,
+                                                                                                10));
+    assertTrue(refused.getMessage().startsWith("since 'last week'"));
   }
 
   @Test
