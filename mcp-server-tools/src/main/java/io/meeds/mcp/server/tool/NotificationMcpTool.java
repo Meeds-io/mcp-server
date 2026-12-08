@@ -81,8 +81,9 @@ public class NotificationMcpTool implements McpToolPlugin {
    * Lists the current user's web notifications, most recent first. With a
    * person or a date bound, the whole list is scanned from the offset (at most
    * {@link NotificationToolUtils#MAX_SCANNED} notifications per call), so
-   * notifications from other people never hide that person's, and the answer
-   * says where the next call goes on when notifications may remain below.
+   * notifications from other people never hide that person's. Either way the
+   * answer says where the next call goes on when notifications may remain
+   * below.
    *
    * @param onlyUnread true to keep only unread notifications
    * @param plugin a notification plugin id to keep only that type, or empty
@@ -95,18 +96,17 @@ public class NotificationMcpTool implements McpToolPlugin {
    *          a previous answer's next_offset gives it
    * @param limit how many notifications to return, at most
    *          {@link io.meeds.mcp.server.tool.util.McpToolPluginUtils#MAX_LIMIT}
-   * @return the notifications as a list; with a person or a date bound, a
-   *         {@link NotificationCollectionModel} holding them and the offset
-   *         of the next read when notifications may remain
+   * @return the notifications, and the offset of the next read when
+   *         notifications may remain
    * @throws IllegalArgumentException when since is no ISO-8601 date or
    *           date-time
    */
-  public Object listNotifications(Boolean onlyUnread,
-                                  String plugin,
-                                  String fromUser,
-                                  String since,
-                                  Integer offset,
-                                  Integer limit) {
+  public NotificationCollectionModel listNotifications(Boolean onlyUnread,
+                                                       String plugin,
+                                                       String fromUser,
+                                                       String since,
+                                                       Integer offset,
+                                                       Integer limit) {
     String currentUsername = getCurrentUserName();
     List<PluginKey> pluginKeys = StringUtils.isBlank(plugin) ? Collections.emptyList()
                                                              : List.of(PluginKey.key(plugin));
@@ -119,7 +119,9 @@ public class NotificationMcpTool implements McpToolPlugin {
     int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
     if (person == null && sinceInstant == null) {
-      return toNotificationModels(webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit));
+      List<NotificationInfo> page = webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit);
+      boolean full = page.size() >= pageLimit;
+      return new NotificationCollectionModel(toNotificationModels(page), pageLimit, full, full ? pageOffset + pageLimit : null);
     }
     NotificationScan scan = NotificationToolUtils.scanNotifications((scanOffset,
                                                                      scanLimit) -> webNotificationService.getNotificationInfos(filter,
@@ -129,7 +131,10 @@ public class NotificationMcpTool implements McpToolPlugin {
                                                                     sinceInstant,
                                                                     pageOffset,
                                                                     pageLimit);
-    return new NotificationCollectionModel(toNotificationModels(scan.notifications()), scan.nextOffset());
+    return new NotificationCollectionModel(toNotificationModels(scan.notifications()),
+                                           pageLimit,
+                                           scan.nextOffset() != null,
+                                           scan.nextOffset());
   }
 
   /**
