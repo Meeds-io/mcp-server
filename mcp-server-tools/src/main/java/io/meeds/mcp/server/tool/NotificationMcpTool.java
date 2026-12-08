@@ -42,6 +42,7 @@ import org.exoplatform.commons.api.notification.service.WebNotificationService;
 import org.exoplatform.commons.api.notification.service.setting.PluginSettingService;
 import org.exoplatform.commons.api.notification.service.setting.UserSettingService;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.social.core.manager.IdentityManager;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.NotificationCollectionModel;
@@ -78,6 +79,9 @@ public class NotificationMcpTool implements McpToolPlugin {
   @Autowired
   private PermanentLinkService   permanentLinkService;
 
+  @Autowired
+  private IdentityManager        identityManager;
+
   /**
    * Lists the current user's web notifications, most recent first. With a
    * person or a date bound, the whole list is scanned from the offset (at most
@@ -100,7 +104,7 @@ public class NotificationMcpTool implements McpToolPlugin {
    * @return the notifications, and the offset of the next read when
    *         notifications may remain
    * @throws IllegalArgumentException when since is no ISO-8601 date or
-   *           date-time
+   *           date-time, or when fromUser is no user's username
    */
   public NotificationCollectionModel listNotifications(Boolean onlyUnread,
                                                        String plugin,
@@ -115,7 +119,7 @@ public class NotificationMcpTool implements McpToolPlugin {
     if (Boolean.TRUE.equals(onlyUnread)) {
       filter.setIsRead(false);
     }
-    String person = StringUtils.isBlank(fromUser) ? null : StringUtils.removeStart(fromUser.trim(), "@");
+    String person = getPersonUsername(fromUser);
     Instant sinceInstant = StringUtils.isBlank(since) ? null : parseInstantArgument("since", since);
     int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
@@ -134,6 +138,26 @@ public class NotificationMcpTool implements McpToolPlugin {
                                            pageLimit,
                                            scan.nextOffset() != null,
                                            scan.nextOffset());
+  }
+
+  /**
+   * Resolves the person whose notifications a read keeps.
+   *
+   * @param fromUser the username, with or without a leading {@code @}, or
+   *          empty
+   * @return the username, or null when no person was given
+   * @throws IllegalArgumentException when no user has that username, so a
+   *           mistyped name is not answered as « nothing from them »
+   */
+  private String getPersonUsername(String fromUser) {
+    if (StringUtils.isBlank(fromUser)) {
+      return null;
+    }
+    String username = StringUtils.removeStart(fromUser.trim(), "@");
+    if (identityManager.getOrCreateUserIdentity(username) == null) {
+      throw new IllegalArgumentException("from_user '%s' is no user's username: use search_users to find it, then call again.".formatted(fromUser));
+    }
+    return username;
   }
 
   /**
