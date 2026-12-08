@@ -25,6 +25,7 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.parseInstantArgum
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BiFunction;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -118,19 +119,17 @@ public class NotificationMcpTool implements McpToolPlugin {
     Instant sinceInstant = StringUtils.isBlank(since) ? null : parseInstantArgument("since", since);
     int pageOffset = Math.max(0, getInteger(offset, DEFAULT_OFFSET));
     int pageLimit = clampLimit(limit, DEFAULT_LIMIT);
-    if (person == null && sinceInstant == null) {
-      List<NotificationInfo> page = webNotificationService.getNotificationInfos(filter, pageOffset, pageLimit);
-      boolean full = page.size() >= pageLimit;
-      return new NotificationCollectionModel(toNotificationModels(page), pageLimit, full, full ? pageOffset + pageLimit : null);
-    }
-    NotificationScan scan = NotificationToolUtils.scanNotifications((scanOffset,
-                                                                     scanLimit) -> webNotificationService.getNotificationInfos(filter,
-                                                                                                                               scanOffset,
-                                                                                                                               scanLimit),
-                                                                    person,
-                                                                    sinceInstant,
-                                                                    pageOffset,
-                                                                    pageLimit);
+    BiFunction<Integer, Integer, List<NotificationInfo>> pageLoader =
+                                                                  (pageStart,
+                                                                   pageSize) -> webNotificationService.getNotificationInfos(filter,
+                                                                                                                            pageStart,
+                                                                                                                            pageSize);
+    NotificationScan scan = person == null && sinceInstant == null ? NotificationToolUtils.readPage(pageLoader, pageOffset, pageLimit)
+                                                                   : NotificationToolUtils.scanNotifications(pageLoader,
+                                                                                                             person,
+                                                                                                             sinceInstant,
+                                                                                                             pageOffset,
+                                                                                                             pageLimit);
     return new NotificationCollectionModel(toNotificationModels(scan.notifications()),
                                            pageLimit,
                                            scan.nextOffset() != null,
