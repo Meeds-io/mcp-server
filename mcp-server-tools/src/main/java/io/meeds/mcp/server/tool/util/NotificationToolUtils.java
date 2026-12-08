@@ -20,7 +20,12 @@ package io.meeds.mcp.server.tool.util;
 
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
@@ -38,6 +43,12 @@ import io.meeds.portal.permlink.service.PermanentLinkService;
 import io.meeds.social.activity.plugin.ActivityPermanentLinkPlugin;
 
 public class NotificationToolUtils {
+
+  /** How many notifications one filtered read scans at most. */
+  public static final int       MAX_SCANNED             = 1000;
+
+  /** The page size of a filtered read's scan. */
+  static final int              SCAN_PAGE_SIZE          = 100;
 
   /** The notification parameter holding the id of the post it is about. */
   static final String           ACTIVITY_ID_PARAMETER   = "activityId";
@@ -59,6 +70,17 @@ public class NotificationToolUtils {
    */
   private static final String[] SENDER_OWNER_PARAMETERS = {
     "poster", "username", "profile", "sender", "modifier", "MODIFIER_ID", "SENDER_ID", "request_from", "creator", "creatorId"
+  };
+
+  /**
+   * Parameters whose value names a person who acted in a notification: its
+   * poster, liker, sender, creator, modifier or inviter. A merged like keeps
+   * every liker, comma-separated, in {@code likers}; the {@code from} field
+   * holds only the latest one.
+   */
+  private static final String[] PERSON_PARAMETERS       = {
+    "likers", "likersId", "poster", "username", "profile", "sender", "modifier", "MODIFIER_ID", "SENDER_ID",
+    "request_from", "creator", "creatorId", "FROM_USER"
   };
 
   private NotificationToolUtils() {
@@ -133,6 +155,88 @@ public class NotificationToolUtils {
       }
     }
     return null;
+  }
+
+  /**
+   * Tells whether a person acted in a notification: its sender, or a person
+   * one of its parameters names, a merged like's earlier likers included.
+   *
+   * @param notification the notification
+   * @param username the person's username
+   * @return true when the notification comes from that person or names them
+   *         as one who acted
+   */
+  public static boolean isFromPerson(NotificationInfo notification, String username) {
+    if (username.equals(notification.getFrom())) {
+      return true;
+    }
+    Map<String, String> ownerParameters = notification.getOwnerParameter();
+    if (ownerParameters == null) {
+      return false;
+    }
+    return Arrays.stream(PERSON_PARAMETERS)
+                 .map(ownerParameters::get)
+                 .filter(StringUtils::isNotBlank)
+                 .flatMap(value -> Arrays.stream(value.split(",")))
+                 .map(String::trim)
+                 .anyMatch(username::equals);
+  }
+
+  /**
+   * Reads the user's notifications, most recent first, keeping those from a
+   * person and on or after an instant. It scans pages of the whole list, so
+   * notifications from other people never hide the person's, and stops at the
+   * first notification older than the instant, or after {@link #MAX_SCANNED}
+   * notifications.
+   *
+   * @param pageLoader loads a page of the user's notifications, most recent
+   *          first, from an offset and a limit
+   * @param fromUser the person's username, or null to keep every person
+   * @param since the oldest instant kept, or null for no bound
+   * @param offset how many matching notifications to skip
+   * @param limit how many matching notifications to return at most
+   * @return the matching notifications of the requested page
+   */
+  public static List<NotificationInfo> scanNotifications(BiFunction<Integer, Integer, List<NotificationInfo>> pageLoader,
+                                                         String fromUser,
+                                                         Instant since,
+                                                         int offset,
+                                                         int limit) {
+    List<NotificationInfo> matches = new ArrayList<>();
+    int wanted = offset + limit;
+    for (int scanned = 0; scanned < MAX_SCANNED && matches.size() < wanted; scanned += SCAN_PAGE_SIZE) {
+      List<NotificationInfo> page = pageLoader.apply(scanned, SCAN_PAGE_SIZE);
+      if (page == null || page.isEmpty()) {
+        break;
+      }
+      for (NotificationInfo notification : page) {
+        if (since != null && notification.getLastModifiedDate() < since.toEpochMilli()) {
+          return cutPage(matches, offset, limit);
+        }
+        if (fromUser == null || isFromPerson(notification, fromUser)) {
+          matches.add(notification);
+        }
+      }
+      if (page.size() < SCAN_PAGE_SIZE) {
+        break;
+      }
+    }
+    return cutPage(matches, offset, limit);
+  }
+
+  /**
+   * Cuts a page out of the matching notifications.
+   *
+   * @param matches the matching notifications, most recent first
+   * @param offset how many to skip
+   * @param limit how many to return at most
+   * @return the page
+   */
+  private static List<NotificationInfo> cutPage(List<NotificationInfo> matches, int offset, int limit) {
+    if (offset >= matches.size()) {
+      return List.of();
+    }
+    return List.copyOf(matches.subList(offset, Math.min(matches.size(), offset + limit)));
   }
 
 }

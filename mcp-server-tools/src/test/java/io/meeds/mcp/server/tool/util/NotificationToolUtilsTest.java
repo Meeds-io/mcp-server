@@ -32,8 +32,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -260,6 +265,156 @@ class NotificationToolUtilsTest {
       assertEquals("https://example.org/portal/intranet/activity?id=67",
                    NotificationToolUtils.toNotificationModel(webNotificationService, permanentLinkService, comment).activityUrl());
     }
+  }
+
+  /**
+   * A flood of notifications from another person fills the first pages: the
+   * person's own notifications below it are still found (EXO-96880, 104
+   * notifications from one colleague hid another's comments). Mutant: the
+   * scan reads one page only.
+   */
+  @Test
+  void scanFindsThePersonBelowAFloodFromSomeoneElse() {
+    List<NotificationInfo> all = new ArrayList<>();
+    long now = 1_765_000_000_000L;
+    for (int i = 0; i < 150; i++) {
+      all.add(notification("lea-" + i, "lea", now - i * 1000L));
+    }
+    all.add(notification("sam-1", "samueltest", now - 200_000L));
+    all.add(notification("sam-2", "samueltest", now - 300_000L));
+
+    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 0, 100);
+
+    assertEquals(List.of("sam-1", "sam-2"), found.stream().map(NotificationInfo::getId).toList());
+  }
+
+  /**
+   * A like merged under a later liker keeps the person only in its likers
+   * parameter, comma-separated: it is still the person's. Mutant: only the
+   * from field is compared.
+   */
+  @Test
+  void aLikeMergedUnderALaterLikerIsStillThePersons() {
+    NotificationInfo merged = notification("like-1", "lea", 1_765_000_000_000L).with("likers", "samueltest, lea");
+
+    assertTrue(NotificationToolUtils.isFromPerson(merged, "samueltest"));
+    assertTrue(NotificationToolUtils.isFromPerson(merged, "lea"));
+    assertFalse(NotificationToolUtils.isFromPerson(merged, "samuel"));
+  }
+
+  /**
+   * A space invitation names who invited in its profile parameter, while its
+   * from field may be the user: it is the inviter's. A parameter that names
+   * no actor (the space) never matches. Mutant: the person parameters are
+   * not read.
+   */
+  @Test
+  void anInvitationIsTheInvitersThroughItsProfileParameter() {
+    NotificationInfo invitation = notification("invite-1", "alitest", 1_765_000_000_000L).with("profile", "samueltest")
+                                                                                       .with("spaceId", "samueltest");
+    NotificationInfo spaceOnly = notification("space-1", "alitest", 1_765_000_000_000L).with("spaceId", "samueltest");
+
+    assertTrue(NotificationToolUtils.isFromPerson(invitation, "samueltest"));
+    assertFalse(NotificationToolUtils.isFromPerson(spaceOnly, "samueltest"));
+  }
+
+  /**
+   * The scan keeps a notification dated exactly at the bound and stops at the
+   * first older one, without loading another page. Mutants: the comparison
+   * inverted or made inclusive of older ones; the stop removed.
+   */
+  @Test
+  void scanStopsAtTheFirstNotificationOlderThanTheBound() {
+    long since = 1_765_000_000_000L;
+    List<NotificationInfo> all = new ArrayList<>();
+    all.add(notification("new", "samueltest", since + 1000L));
+    all.add(notification("edge", "samueltest", since));
+    all.add(notification("old", "samueltest", since - 1L));
+    for (int i = 0; i < 300; i++) {
+      all.add(notification("older-" + i, "samueltest", since - 10_000L - i));
+    }
+    AtomicInteger loads = new AtomicInteger();
+
+    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(counting(loader(all), loads),
+                                                                          null,
+                                                                          Instant.ofEpochMilli(since),
+                                                                          0,
+                                                                          100);
+
+    assertEquals(List.of("new", "edge"), found.stream().map(NotificationInfo::getId).toList());
+    assertEquals(1, loads.get());
+  }
+
+  /**
+   * The scan reads at most MAX_SCANNED notifications, whatever their number.
+   * Mutant: the bound removed.
+   */
+  @Test
+  void scanReadsAtMostTheBound() {
+    List<NotificationInfo> all = new ArrayList<>();
+    for (int i = 0; i < NotificationToolUtils.MAX_SCANNED + 500; i++) {
+      all.add(notification("n-" + i, i == NotificationToolUtils.MAX_SCANNED + 10 ? "samueltest" : "lea", 1_765_000_000_000L - i));
+    }
+    AtomicInteger loads = new AtomicInteger();
+
+    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(counting(loader(all), loads), "samueltest", null, 0, 10);
+
+    assertTrue(found.isEmpty());
+    assertEquals(NotificationToolUtils.MAX_SCANNED / NotificationToolUtils.SCAN_PAGE_SIZE, loads.get());
+  }
+
+  /**
+   * Offset and limit apply to the matching notifications, not to the scanned
+   * ones. Mutant: the offset applied to the scan.
+   */
+  @Test
+  void offsetAndLimitApplyToTheMatches() {
+    List<NotificationInfo> all = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      all.add(notification("n-" + i, i % 2 == 0 ? "samueltest" : "lea", 1_765_000_000_000L - i));
+    }
+
+    List<NotificationInfo> found = NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 2, 3);
+
+    assertEquals(List.of("n-4", "n-6", "n-8"), found.stream().map(NotificationInfo::getId).toList());
+    assertTrue(NotificationToolUtils.scanNotifications(loader(all), "samueltest", null, 50, 3).isEmpty());
+  }
+
+  /**
+   * Builds a notification with an id, a sender and a date.
+   *
+   * @param id the id
+   * @param from the sender
+   * @param date the date, in epoch milliseconds
+   * @return the notification
+   */
+  private static NotificationInfo notification(String id, String from, long date) {
+    return NotificationInfo.instance().setId(id).setFrom(from).setLastModifiedDate(date);
+  }
+
+  /**
+   * Pages a fixed list, as the storage does.
+   *
+   * @param all the notifications, most recent first
+   * @return the page loader
+   */
+  private static BiFunction<Integer, Integer, List<NotificationInfo>> loader(List<NotificationInfo> all) {
+    return (offset, limit) -> offset >= all.size() ? List.of() : all.subList(offset, Math.min(all.size(), offset + limit));
+  }
+
+  /**
+   * Counts the pages a loader serves.
+   *
+   * @param loader the loader
+   * @param loads the counter
+   * @return the counting loader
+   */
+  private static BiFunction<Integer, Integer, List<NotificationInfo>> counting(BiFunction<Integer, Integer, List<NotificationInfo>> loader,
+                                                                               AtomicInteger loads) {
+    return (offset, limit) -> {
+      loads.incrementAndGet();
+      return loader.apply(offset, limit);
+    };
   }
 
 }

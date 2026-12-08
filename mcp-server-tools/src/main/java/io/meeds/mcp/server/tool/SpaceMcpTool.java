@@ -26,6 +26,7 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.MAX_LIMIT;
 import static io.meeds.mcp.server.tool.util.SpaceToolUtils.withJoinedDate;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
+import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.parseInstantArgument;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.getUserIdentities;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.viewableBy;
@@ -35,18 +36,12 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -748,7 +743,7 @@ public class SpaceMcpTool implements McpToolPlugin {
                                                Integer limit,
                                                String joinedSince) throws ObjectNotFoundException, IllegalAccessException {
     String currentUsername = getCurrentUserName();
-    Instant since = StringUtils.isBlank(joinedSince) ? null : parseJoinedSince(joinedSince);
+    Instant since = StringUtils.isBlank(joinedSince) ? null : parseInstantArgument("joined_since", joinedSince);
     String list = since == null ? "get_space_members:" + spaceId : "get_space_members:" + spaceId + ":joined_since:" + since;
     int position = pageTokenService.positionOf(offset, currentUsername, list);
     Space space = requireSpace(spaceId);
@@ -850,35 +845,6 @@ public class SpaceMcpTool implements McpToolPlugin {
     if (!spaceService.canManageSpace(space, currentUsername)) {
       throw new IllegalAccessException(("Only a manager of space '%s' may read when its members joined: "
           + "call again without joined_since.").formatted(space.getId()));
-    }
-  }
-
-  /**
-   * Reads a join date asked by the agent: a date is the start of that day in
-   * the user's time zone (the server's when the profile sets none), a
-   * date-time without an offset is in that zone too.
-   *
-   * @param joinedSince the ISO-8601 date or date-time
-   * @return the instant it names
-   * @throws IllegalArgumentException when it is no ISO-8601 date or date-time
-   */
-  private Instant parseJoinedSince(String joinedSince) {
-    String value = joinedSince.trim();
-    try {
-      return OffsetDateTime.parse(value).toInstant();
-    } catch (DateTimeParseException e) { // NOSONAR - a zone-less value is tried next
-      TimeZone timeZone = McpToolUtils.getUserTimeZone();
-      ZoneId zone = timeZone == null ? ZoneId.systemDefault() : timeZone.toZoneId();
-      try {
-        return LocalDateTime.parse(value).atZone(zone).toInstant();
-      } catch (DateTimeParseException e2) { // NOSONAR - a date is tried next
-        try {
-          return LocalDate.parse(value).atStartOfDay(zone).toInstant();
-        } catch (DateTimeParseException e3) { // NOSONAR - reported to the caller below
-          throw new IllegalArgumentException(("joined_since '%s' isn't an ISO-8601 date or date-time: "
-              + "send for instance 2026-12-01 or 2026-12-01T09:00+01:00.").formatted(joinedSince));
-        }
-      }
     }
   }
 
