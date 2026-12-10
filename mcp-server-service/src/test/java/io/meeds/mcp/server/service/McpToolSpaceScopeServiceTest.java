@@ -763,6 +763,8 @@ class McpToolSpaceScopeServiceTest {
   @Test
   void personRunsWhenTheResolverSaysTheyAreInTheCallsSpace() {
     SpaceScopeResolver resolver = resolver("space_member");
+    // a mock answers 0 for a Long: a resolver of people answers null, as SpaceMemberSpaceScopeResolver does
+    lenient().when(resolver.spaceOf(org.mockito.ArgumentMatchers.anyString())).thenReturn(null);
     when(resolver.isInSpace("mary.o-brien", SPACE_ID)).thenReturn(true);
     when(resolver.isInSpace("zoe", SPACE_ID)).thenReturn(false);
     when(resolver.isInSpace("boom", SPACE_ID)).thenThrow(new IllegalStateException("unreadable"));
