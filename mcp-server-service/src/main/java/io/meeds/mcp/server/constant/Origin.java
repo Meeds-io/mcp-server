@@ -51,6 +51,12 @@ public enum Origin {
   /** An agent account answering a mention in the chat room of a space. */
   ROOM_MENTION,
 
+  /**
+   * An agent account answering a direct message a person sent it, the thread
+   * bound to a space they share.
+   */
+  DIRECT_MESSAGE,
+
   /** An agent account working on a task assigned to it. */
   TASK_ASSIGNMENT,
 
