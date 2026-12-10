@@ -95,6 +95,8 @@ public class McpToolSpaceScopeService {
   private static final Pattern                     MATRIX_ROOM_ID     =
                                                                   Pattern.compile("![A-Za-z0-9._=\\-]{1,255}(:[A-Za-z0-9.\\-]+(:\\d{1,5})?)?");
 
+  private static final Pattern                     USERNAME_ID        = Pattern.compile("[A-Za-z0-9._@\\-]{1,100}");
+
   private static final JsonMapper                  ARGUMENTS_MAPPER   = JsonMapper.builder()
                                                                                   .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                                                                                   .build();
@@ -344,8 +346,10 @@ public class McpToolSpaceScopeService {
 
   /**
    * Checks that the object a tool reaches by id belongs to the call's space,
-   * through the resolver the tool names. A missing object, one in another
-   * space, a resolver that fails and an absent resolver get the same refusal.
+   * through the resolver the tool names: the space {@code spaceOf} answers,
+   * or, for an object it ties to no single space, the resolver's
+   * {@code isInSpace} answer. A missing object, one in another space, a
+   * resolver that fails and an absent resolver get the same refusal.
    *
    * @param toolName    the MCP tool name
    * @param declaration the tool's space scope
@@ -365,8 +369,31 @@ public class McpToolSpaceScopeService {
     if (resolver == null) {
       throw refuse(NOT_AVAILABLE.formatted(toolName, spaceScope));
     }
-    if (!spaceScope.equals(spaceOf(resolver, declaration.getResolver(), objectId))) {
+    Long space = spaceOf(resolver, declaration.getResolver(), objectId);
+    if (space == null ? !isInSpace(resolver, declaration.getResolver(), objectId, spaceScope) : !spaceScope.equals(space)) {
       throw refuse(OUT_OF_SPACE_OBJECT.formatted(spaceScope, toolName, objectArg, objectId));
+    }
+  }
+
+  /**
+   * @param resolver     the object's resolver
+   * @param resolverName the resolver's name, as the declaration gives it
+   * @param objectId     the object's id, which the resolver ties to no single
+   *                       space
+   * @param spaceScope   the call's space
+   * @return true when the resolver says the object is in the call's space,
+   *         false when not or when it fails
+   */
+  private boolean isInSpace(SpaceScopeResolver resolver, String resolverName, String objectId, Long spaceScope) {
+    try {
+      return resolver.isInSpace(objectId, spaceScope);
+    } catch (RuntimeException e) {
+      log.warn("Space scope resolver '{}' failed to tell whether object {} is in space {}: the call is refused",
+               resolverName,
+               objectId,
+               spaceScope,
+               e);
+      return false;
     }
   }
 
@@ -455,6 +482,8 @@ public class McpToolSpaceScopeService {
       return value.isString() && HEX32_ID.matcher(value.stringValue()).matches() ? value.stringValue() : null;
     } else if (declaration.isMatrixRoomId()) {
       return value.isString() && MATRIX_ROOM_ID.matcher(value.stringValue()).matches() ? value.stringValue() : null;
+    } else if (declaration.isUsernameId()) {
+      return value.isString() && USERNAME_ID.matcher(value.stringValue()).matches() ? value.stringValue() : null;
     }
     Long id = toId(value);
     return id == null ? null : String.valueOf(id);
