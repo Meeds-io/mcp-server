@@ -76,7 +76,6 @@ public class UserToolUtils {
       UserModel userModel = new UserModel();
       userModel.setUsername(username);
       userModel.setLoginId(username);
-      userModel.setAboutMe((String) profile.getProperty(Profile.ABOUT_ME));
       String currentDomain = CommonsUtils.getCurrentDomain();
       userModel.setAvatarUrl("%s%s".formatted(currentDomain, profile.getAvatarUrl()));
       userModel.setBannerUrl("%s%s".formatted(currentDomain, profile.getBannerUrl()));
@@ -88,38 +87,45 @@ public class UserToolUtils {
       boolean isAdmin = userAcl.isAdministrator(viewerUserAclIdentity);
       boolean isCurrentUser = Strings.CS.equals(viewerUsername, profile.getIdentity().getRemoteId());
       boolean canViewProperties = isAdmin || isCurrentUser;
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.FIRST_NAME)) {
+      // The fields the owner hid matter only to a viewer who is neither the owner
+      // nor an administrator, as on the profile page
+      List<Long> hiddenPropertyIds = canViewProperties ? Collections.emptyList()
+                                                       : profilePropertyService.getHiddenProfilePropertyIds(userIdentity.getIdentityId());
+      if (canViewProperties || isAboutMeVisible(profilePropertyService, hiddenPropertyIds)) {
+        userModel.setAboutMe((String) profile.getProperty(Profile.ABOUT_ME));
+      }
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.FIRST_NAME, hiddenPropertyIds)) {
         userModel.setFirstName((String) profile.getProperty(Profile.FIRST_NAME));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.LAST_NAME)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.LAST_NAME, hiddenPropertyIds)) {
         userModel.setLastName((String) profile.getProperty(Profile.LAST_NAME));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.FULL_NAME)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.FULL_NAME, hiddenPropertyIds)) {
         userModel.setDisplayName(profile.getFullName());
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.COUNTRY)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.COUNTRY, hiddenPropertyIds)) {
         userModel.setCountry((String) profile.getProperty(Profile.COUNTRY));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.CITY)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.CITY, hiddenPropertyIds)) {
         userModel.setCity((String) profile.getProperty(Profile.CITY));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.COMPANY)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.COMPANY, hiddenPropertyIds)) {
         userModel.setCompany((String) profile.getProperty(Profile.COMPANY));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.DEPARTMENT)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.DEPARTMENT, hiddenPropertyIds)) {
         userModel.setDepartment((String) profile.getProperty(Profile.DEPARTMENT));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.TEAM)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.TEAM, hiddenPropertyIds)) {
         userModel.setTeam((String) profile.getProperty(Profile.TEAM));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.POSITION)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.POSITION, hiddenPropertyIds)) {
         userModel.setPosition(getProfilePropertyValue(profilePropertyService,
                                                       translationService,
                                                       profile,
                                                       "position",
                                                       userLocale));
       }
-      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.EXPERIENCES)) {
+      if (canViewProperties || isProfilePropertyVisible(profilePropertyService, Profile.EXPERIENCES, hiddenPropertyIds)) {
         userModel.setExperiences(buildExperiences(profile));
       }
       if (profile.getProperty(Profile.EXTERNAL) != null
@@ -183,11 +189,39 @@ public class UserToolUtils {
     return value == null ? null : String.valueOf(value);
   }
 
-  private static boolean isProfilePropertyVisible(ProfilePropertyService profilePropertyService, String propertyName) {
+  /**
+   * Whether a viewer who is neither the owner of the profile nor an
+   * administrator may read a profile property: its owner did not hide it, as on
+   * the profile page, and its setting is visible on the platform or cannot be
+   * hidden. A property with no setting is not readable.
+   *
+   * @param  profilePropertyService the profile property service
+   * @param  propertyName           the property name
+   * @param  hiddenPropertyIds      the ids of the settings the owner hid
+   * @return                        true when the property may be returned
+   */
+  private static boolean isProfilePropertyVisible(ProfilePropertyService profilePropertyService,
+                                                  String propertyName,
+                                                  List<Long> hiddenPropertyIds) {
     ProfilePropertySetting profilePropertySetting = profilePropertyService.getProfileSettingByName(propertyName);
     return profilePropertySetting != null
            && (profilePropertySetting.isVisible()
-               || !profilePropertyService.isPropertySettingHiddenable(profilePropertySetting.getId()));
+               || !profilePropertyService.isPropertySettingHiddenable(profilePropertySetting.getId()))
+           && !hiddenPropertyIds.contains(profilePropertySetting.getId());
+  }
+
+  /**
+   * "About me" has no profile property setting in a default deployment, and the
+   * profile page shows it to every viewer then: the rule of
+   * {@link #isProfilePropertyVisible} applies to it where a setting exists.
+   *
+   * @param  profilePropertyService the profile property service
+   * @param  hiddenPropertyIds      the ids of the settings the owner hid
+   * @return                        true when "about me" may be returned
+   */
+  private static boolean isAboutMeVisible(ProfilePropertyService profilePropertyService, List<Long> hiddenPropertyIds) {
+    return profilePropertyService.getProfileSettingByName(Profile.ABOUT_ME) == null
+           || isProfilePropertyVisible(profilePropertyService, Profile.ABOUT_ME, hiddenPropertyIds);
   }
 
   private static String getProfilePropertyValue(ProfilePropertyService profilePropertyService,
