@@ -65,7 +65,8 @@ public record ActingIdentity(PrincipalRef actor,
                              Long spaceScope) {
 
   /**
-   * The origins whose answer is posted in a space, read by every member of it:
+   * The origins whose answer is posted in a space, read by every member of it,
+   * or whose thread is bound to a space (a digital worker's direct message):
    * an identity of one of them is always limited to that space, and only
    * reads there: {@link Origin#PROPOSAL}, an approved proposal, is the only
    * origin a write runs under while limited to a space.
@@ -73,6 +74,7 @@ public record ActingIdentity(PrincipalRef actor,
   public static final Set<Origin> READ_SCOPED_ORIGINS     = Set.copyOf(EnumSet.of(Origin.MENTION,
                                                                                   Origin.TASK_COMMENT,
                                                                                   Origin.ROOM_MENTION,
+                                                                                  Origin.DIRECT_MESSAGE,
                                                                                   Origin.TASK_ASSIGNMENT));
 
   /** What a source scope holds, and an agent name id never does. */
