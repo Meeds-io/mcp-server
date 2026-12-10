@@ -27,6 +27,8 @@ import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.getUserIdentities;
 import static io.meeds.mcp.server.tool.util.UserToolUtils.toUserModel;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.viewableBy;
+import static io.meeds.mcp.server.tool.util.UserToolUtils.viewablePage;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -36,6 +38,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -66,9 +71,13 @@ import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
+import io.meeds.mcp.server.tool.model.SpaceMembersPageModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.ViewablePage;
+import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.space.constant.SpaceRegistration;
@@ -98,6 +107,9 @@ public class SpaceMcpTool implements McpToolPlugin {
   private static final String     MSG_SPACE_ALL_MANAGERS   = "Removing these users would leave space '%s' without a manager. Promote another member to manager first.";
 
   private static final String     MSG_SPACE_USER_NOT_DELETER = "Space with Id '%s' can't be deleted by current user";
+
+  @Autowired
+  private PageTokenService        pageTokenService;
 
   @Autowired
   private SpaceService            spaceService;
@@ -267,11 +279,20 @@ public class SpaceMcpTool implements McpToolPlugin {
     }
   }
 
-  public List<UserModel> listUsersOfSpaceByRole(long spaceId,
+  /**
+   * Lists the users holding a role in a space the caller may see. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
+   * they may view; the offset is the next_offset of the previous page, an
+   * opaque value ({@link PageTokenService}) that holds a position in the
+   * space's list, and the page gives the one of the next page
+   * ({@code UserToolUtils#viewablePage}).
+   */
+  public SpaceUsersPageModel listUsersOfSpaceByRole(long spaceId,
                                                 SpaceRole spaceRole,
-                                                Integer offset,
+                                                String offset,
                                                 Integer limit) {
     String currentUsername = getCurrentUserName();
+    String list = "list_users_of_space_by_role:" + spaceId + ":" + spaceRole;
+    int position = pageTokenService.positionOf(offset, currentUsername, list);
     Space space = spaceService.getSpaceById(spaceId);
     if (space != null
         && (!Space.HIDDEN.equals(space.getVisibility())
@@ -291,9 +312,9 @@ public class SpaceMcpTool implements McpToolPlugin {
         yield space.getMembers();
       };
       if (ArrayUtils.isNotEmpty(usernames)) {
-        return Stream.of(usernames)
-                     .skip(getInteger(offset, DEFAULT_OFFSET))
-                     .limit(clampLimit(limit, DEFAULT_LIMIT))
+        AtomicInteger checks = new AtomicInteger();
+        ViewablePage<String> page = pageOf(usernames, position, limit, viewableBy(userAcl, getCurrentUserAclIdentity(), checks), checks);
+        List<UserModel> users = page.items().stream()
                      .map(u -> toUserModel(identityManager,
                                            profilePropertyService,
                                            userAcl,
@@ -305,9 +326,11 @@ public class SpaceMcpTool implements McpToolPlugin {
                                            false))
                      .filter(Objects::nonNull)
                      .toList();
+        return new SpaceUsersPageModel(users,
+                                       pageTokenService.tokenOf(page.nextOffset(), currentUsername, list));
       }
     }
-    return Collections.emptyList();
+    return new SpaceUsersPageModel(Collections.emptyList(), null);
   }
 
   public void inviteUsersToSpace(long spaceId,
@@ -620,24 +643,36 @@ public class SpaceMcpTool implements McpToolPlugin {
     spaceService.removePendingUser(space, target);
   }
 
-  public List<SpaceMemberModel> getSpaceMembers(long spaceId,
-                                                Integer offset,
+  /**
+   * Lists the members of a space the caller may see, with their roles. A guest caller ({@code UserToolUtils#viewableBy}) gets only the users
+   * they may view; the offset is the next_offset of the previous page, an
+   * opaque value ({@link PageTokenService}) that holds a position in the
+   * space's list, and the page gives the one of the next page
+   * ({@code UserToolUtils#viewablePage}).
+   */
+  public SpaceMembersPageModel getSpaceMembers(long spaceId,
+                                                String offset,
                                                 Integer limit) throws ObjectNotFoundException, IllegalAccessException {
     String currentUsername = getCurrentUserName();
+    String list = "get_space_members:" + spaceId;
+    int position = pageTokenService.positionOf(offset, currentUsername, list);
     Space space = requireSpace(spaceId);
     if (Space.HIDDEN.equals(space.getVisibility()) && !spaceService.canViewSpace(space, currentUsername)) {
       throw new IllegalAccessException("You can't view members of space '%s'.".formatted(spaceId));
     }
     String[] members = space.getMembers();
     if (ArrayUtils.isEmpty(members)) {
-      return Collections.emptyList();
+      return new SpaceMembersPageModel(Collections.emptyList(), null);
     }
-    return Stream.of(members)
-                 .skip(getInteger(offset, DEFAULT_OFFSET))
-                 .limit(clampLimit(limit, DEFAULT_LIMIT))
+    AtomicInteger checks = new AtomicInteger();
+    ViewablePage<String> page = pageOf(members, position, limit, viewableBy(userAcl, getCurrentUserAclIdentity(), checks), checks);
+    List<SpaceMemberModel> spaceMembers = page.items()
+                 .stream()
                  .map(u -> new SpaceMemberModel(user(u, currentUsername), getUserRoles(spaceService, space, u)))
                  .filter(m -> m.user() != null)
                  .toList();
+    return new SpaceMembersPageModel(spaceMembers,
+                                     pageTokenService.tokenOf(page.nextOffset(), currentUsername, list));
   }
 
   /**
@@ -724,6 +759,24 @@ public class SpaceMcpTool implements McpToolPlugin {
     }
     space.setEditor(currentUsername);
     spaceService.deleteSpace(space);
+  }
+
+  /**
+   * Returns a page of a space's list of usernames, from a position in that
+   * list ({@code UserToolUtils#viewablePage}).
+   */
+  private ViewablePage<String> pageOf(String[] usernames,
+                                      int position,
+                                      Integer limit,
+                                      Predicate<String> viewable,
+                                      AtomicInteger checks) {
+    int pageOffset = Math.min(position, usernames.length);
+    return viewablePage(Arrays.asList(usernames).subList(pageOffset, usernames.length).iterator(),
+                        pageOffset,
+                        Function.identity(),
+                        viewable,
+                        checks,
+                        clampLimit(limit, DEFAULT_LIMIT));
   }
 
   private Space requireSpace(long spaceId) throws ObjectNotFoundException {

@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -84,12 +85,16 @@ import io.meeds.mcp.server.tool.model.ActivityModel;
 import io.meeds.mcp.server.tool.model.ActivitySummaryModel;
 import io.meeds.mcp.server.tool.model.AttachmentModel;
 import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.model.UsersPageModel;
+import io.meeds.mcp.server.tool.model.ViewablePage;
+import io.meeds.mcp.server.tool.service.PageTokenService;
 import io.meeds.mcp.server.tool.util.ActivityToolUtils;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.portal.permlink.service.PermanentLinkService;
 import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 import org.exoplatform.upload.UploadService;
 
@@ -122,6 +127,9 @@ public class ActivityMcpTool implements McpToolPlugin {
 
   private static final String     SCOPE_UNREADABLE         =
                                                          "The space this call is limited to can't be read, so the text can't mention a user";
+
+  @Autowired
+  private PageTokenService        pageTokenService;
 
   @Autowired
   private ActivityManager         activityManager;
@@ -320,14 +328,25 @@ public class ActivityMcpTool implements McpToolPlugin {
    *                   {@link io.meeds.mcp.server.tool.util.McpToolPluginUtils#MAX_LIMIT}
    * @return the activities, each one with its author and space reduced to
    *         what names them
-   * @throws ObjectNotFoundException when the user doesn't exist
+   * @throws ObjectNotFoundException when the user doesn't exist and the caller
+   *           is not a guest
+   * @throws IllegalAccessException when the caller is a guest
+   *           ({@link UserAclPlugin#isGuest}) and no enabled user they may view
+   *           with social's user ACL plugin has this username: one answer for
+   *           a user that does not exist, is disabled or is refused, so that it
+   *           does not tell whether an account exists
    */
   public List<ActivitySummaryModel> getUserActivityStream(String username,
                                                    Integer offset,
-                                                   Integer limit) throws ObjectNotFoundException {
+                                                   Integer limit) throws ObjectNotFoundException, IllegalAccessException {
     org.exoplatform.services.security.Identity viewer = getCurrentUserAclIdentity();
     String targetUsername = username != null && username.startsWith("@") ? username.substring(1) : username;
     Identity ownerIdentity = identityManager.getOrCreateUserIdentity(targetUsername);
+    if (UserAclPlugin.isGuest(viewer)
+        && (ownerIdentity == null || !ownerIdentity.isEnable()
+            || !userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, ownerIdentity.getRemoteId(), viewer))) {
+      throw new IllegalAccessException(UserToolUtils.USER_ACCESS_DENIED.formatted(username));
+    }
     if (ownerIdentity == null) {
       throw new ObjectNotFoundException("User '%s' doesn't exist. Use search_users to find a valid username.".formatted(username));
     }
@@ -1376,10 +1395,22 @@ public class ActivityMcpTool implements McpToolPlugin {
     }
   }
 
-  public List<UserModel> getActivityLikers(long activityId,
-                                           Integer offset,
+  /**
+   * Lists the users who liked an activity the caller may view. A guest caller
+   * ({@code UserToolUtils#viewableBy}) gets only the likers they may view, the
+   * offset being the next_offset of the previous page, an opaque value
+   * ({@link PageTokenService}) that holds a position in the list of likers,
+   * and the page giving the one of the next page
+   * ({@code UserToolUtils#viewablePage}); for every
+   * caller, a liker who was deleted or disabled, or whose identity cannot be
+   * read, is left out, and the limit counts only the likers the page lists.
+   */
+  public UsersPageModel<UserModel> getActivityLikers(long activityId,
+                                           String offset,
                                            Integer limit) throws IllegalAccessException, ObjectNotFoundException {
     org.exoplatform.services.security.Identity currentUserIdentity = getCurrentUserAclIdentity();
+    String list = "get_activity_likers:" + activityId;
+    int pageOffset = pageTokenService.positionOf(offset, currentUserIdentity.getUserId(), list);
     ExoSocialActivity activity = activityManager.getActivity(String.valueOf(activityId));
     if (activity == null) {
       throw new ObjectNotFoundException(ACTIVITY_NOT_FOUND.formatted(activityId));
@@ -1389,17 +1420,25 @@ public class ActivityMcpTool implements McpToolPlugin {
 
     String[] likerIdentityIds = activity.getLikeIdentityIds();
     if (ArrayUtils.isEmpty(likerIdentityIds)) {
-      return Collections.emptyList();
+      return new UsersPageModel<>(Collections.emptyList(), null, false);
     } else {
       String currentUsername = currentUserIdentity.getUserId();
-      return Stream.of(likerIdentityIds)
-                   .skip(getInteger(offset, DEFAULT_OFFSET))
-                   .limit(clampLimit(limit, DEFAULT_LIMIT))
-                   .map(Long::parseLong)
-                   .map(identityManager::getIdentity)
-                   .filter(Objects::nonNull)
-                   .map(Identity::getRemoteId)
-                   .map(u -> UserToolUtils.toUserModel(identityManager,
+      AtomicInteger checks = new AtomicInteger();
+      ViewablePage<Identity> page = UserToolUtils.viewablePage(Stream.of(likerIdentityIds)
+                                                                     .skip(pageOffset)
+                                                                     .map(Long::parseLong)
+                                                                     .map(identityManager::getIdentity)
+                                                                     .iterator(),
+                                                               pageOffset,
+                                                               identity -> identity.isDeleted() || !identity.isEnable() ? null
+                                                                                                                        : identity.getRemoteId(),
+                                                               UserToolUtils.viewableBy(userAcl, currentUserIdentity, checks),
+                                                               checks,
+                                                               clampLimit(limit, DEFAULT_LIMIT));
+      List<UserModel> likers = page.items()
+                          .stream()
+                          .map(Identity::getRemoteId)
+                          .map(u -> UserToolUtils.toUserModel(identityManager,
                                                        profilePropertyService,
                                                        userAcl,
                                                        translationService,
@@ -1410,6 +1449,8 @@ public class ActivityMcpTool implements McpToolPlugin {
                                                        false))
                    .filter(Objects::nonNull)
                    .toList();
+      String next = pageTokenService.tokenOf(page.nextOffset(), currentUsername, list);
+      return new UsersPageModel<>(likers, next, next != null);
     }
   }
 

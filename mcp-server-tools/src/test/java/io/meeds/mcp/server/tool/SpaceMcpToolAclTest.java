@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -51,15 +52,33 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.ListAccess;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.portal.config.UserPortalConfigService;
+import org.exoplatform.portal.config.model.PortalConfig;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.social.core.identity.model.Profile;
+import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
+import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
+import org.exoplatform.social.core.space.SpaceUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
+import io.meeds.mcp.server.tool.model.SpaceMemberModel;
+import io.meeds.mcp.server.tool.model.SpaceMembersPageModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
+import io.meeds.mcp.server.tool.model.UserModel;
+import io.meeds.mcp.server.tool.service.PageTokenService;
+import io.meeds.mcp.server.tool.service.PageTokens;
+import io.meeds.mcp.server.tool.util.UserToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
+import io.meeds.social.translation.service.TranslationService;
+import io.meeds.social.user.plugin.UserAclPlugin;
 
 /**
  * Exercises the permission gates of {@link SpaceMcpTool} in isolation (plain
@@ -71,6 +90,10 @@ class SpaceMcpToolAclTest {
   private static final String USERNAME = "john";
 
   private static final long   SPACE_ID = 7L;
+
+  private static final String MEMBERS  = "get_space_members:" + SPACE_ID;
+
+  private final PageTokenService tokens = PageTokens.create();
 
   private final SpaceService  spaceService = mock(SpaceService.class);
 
@@ -84,6 +107,7 @@ class SpaceMcpToolAclTest {
   @BeforeEach
   void setUp() {
     ReflectionTestUtils.setField(spaceMcpTool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(spaceMcpTool, "pageTokenService", tokens);
     ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
     space.setId(String.valueOf(SPACE_ID));
     when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
@@ -95,6 +119,176 @@ class SpaceMcpToolAclTest {
   @AfterEach
   void tearDown() {
     ConversationState.setCurrent(null);
+  }
+
+  /**
+   * A guest gets, among the members of a space and the holders of a role, only
+   * the users social's user ACL plugin grants them with VIEW, the offset
+   * being a position in the space's list: offset 2 starts at userd. An
+   * internal viewer gets them all. Mutants: either filter removed, which lists
+   * zoe to the guest; the offset counting viewable users, which gives nothing
+   * at offset 2.
+   */
+  @Test
+  void spaceUserListsGiveAGuestOnlyTheUsersTheyMayView() throws Exception {
+    Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+    ConversationState.setCurrent(new ConversationState(guest));
+    UserACL userAcl = mock(UserACL.class);
+    IdentityManager identityManager = mock(IdentityManager.class);
+    UserPortalConfigService portalConfigService = mock(UserPortalConfigService.class);
+    PortalConfig site = mock(PortalConfig.class);
+    when(site.getName()).thenReturn("dw");
+    when(portalConfigService.getDefaultSite(anyString())).thenReturn(site);
+    ReflectionTestUtils.setField(spaceMcpTool, "userAcl", userAcl);
+    ReflectionTestUtils.setField(spaceMcpTool, "identityManager", identityManager);
+    ReflectionTestUtils.setField(spaceMcpTool, "portalConfigService", portalConfigService);
+    ReflectionTestUtils.setField(spaceMcpTool, "profilePropertyService", mock(ProfilePropertyService.class));
+    ReflectionTestUtils.setField(spaceMcpTool, "translationService", mock(TranslationService.class));
+    for (String username : List.of("zoe", "userc", "userd")) {
+      org.exoplatform.social.core.identity.model.Identity identity =
+                                                                    new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                            username);
+      identity.setEnable(true);
+      identity.setProfile(new Profile(identity));
+      when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
+    }
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", guest)).thenReturn(true);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userd", guest)).thenReturn(true);
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(new String[] { "zoe", "userc", "userd" });
+    space.setManagers(new String[] { "zoe", "userd" });
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      assertEquals(List.of("userc", "userd"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(m -> m.user().getUsername()).toList());
+      assertEquals(List.of("userd"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(2, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
+      assertEquals(List.of("userd"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
+      assertEquals(List.of("userc", "userd"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10).users().stream().map(UserModel::getUsername).toList());
+      assertEquals(List.of("userd"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, tokens.tokenOf(2, USERNAME, role(SpaceRole.MEMBER)), 10).users().stream().map(UserModel::getUsername).toList());
+
+      ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
+      assertEquals(List.of("zoe", "userc", "userd"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10).members().stream().map(SpaceMemberModel::user).map(UserModel::getUsername).toList());
+      assertEquals(List.of("zoe", "userd"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MANAGER, null, 10).users().stream().map(UserModel::getUsername).toList());
+    }
+  }
+
+  /**
+   * A guest's page of a space's users stops once it ran
+   * {@value UserToolUtils#MAX_CHECKS_PER_PAGE} checks and says where the next
+   * page starts; an internal viewer reaches the member at once. Mutants: the
+   * guard removed, which returns it on the guest's first page; no next
+   * offset.
+   */
+  @Test
+  void spaceUserListsStopAGuestsPageAfterItsRefusedChecks() throws Exception {
+    Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+    ConversationState.setCurrent(new ConversationState(guest));
+    UserACL userAcl = mock(UserACL.class);
+    IdentityManager identityManager = mock(IdentityManager.class);
+    UserPortalConfigService portalConfigService = mock(UserPortalConfigService.class);
+    PortalConfig site = mock(PortalConfig.class);
+    when(site.getName()).thenReturn("dw");
+    when(portalConfigService.getDefaultSite(anyString())).thenReturn(site);
+    ReflectionTestUtils.setField(spaceMcpTool, "userAcl", userAcl);
+    ReflectionTestUtils.setField(spaceMcpTool, "identityManager", identityManager);
+    ReflectionTestUtils.setField(spaceMcpTool, "portalConfigService", portalConfigService);
+    ReflectionTestUtils.setField(spaceMcpTool, "profilePropertyService", mock(ProfilePropertyService.class));
+    ReflectionTestUtils.setField(spaceMcpTool, "translationService", mock(TranslationService.class));
+    String[] members = new String[1100];
+    for (int i = 0; i < members.length; i++) {
+      members[i] = "user" + i;
+    }
+    org.exoplatform.social.core.identity.model.Identity last =
+                                                              new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                      "user1050");
+    last.setEnable(true);
+    last.setProfile(new Profile(last));
+    when(identityManager.getOrCreateUserIdentity("user1050")).thenReturn(last);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "user1050", guest)).thenReturn(true);
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(members);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      SpaceMembersPageModel membersPage = spaceMcpTool.getSpaceMembers(SPACE_ID, null, 10);
+      assertTrue(membersPage.members().isEmpty());
+      assertEquals(UserToolUtils.MAX_CHECKS_PER_PAGE, tokens.positionOf(membersPage.nextOffset(), USERNAME, MEMBERS));
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, membersPage.nextOffset(), 10)
+                               .members()
+                               .stream()
+                               .map(m -> m.user().getUsername())
+                               .toList());
+      SpaceUsersPageModel users = spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, null, 10);
+      assertTrue(users.users().isEmpty());
+      assertTrue(users.hasMore());
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, users.nextOffset(), 10)
+                               .users()
+                               .stream()
+                               .map(UserModel::getUsername)
+                               .toList());
+
+      ConversationState.setCurrent(new ConversationState(new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")))));
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 10).members().stream().map(m -> m.user().getUsername()).toList());
+    }
+  }
+
+  /**
+   * A guest who may view every member of a space reaches, by the offset, a
+   * member past the first 1000, on both lists. Mutant: a guard on the users
+   * read, which returns nothing.
+   */
+  @Test
+  void spaceUserListsReachAGuestEveryUserTheyMayView() throws Exception {
+    Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+    ConversationState.setCurrent(new ConversationState(guest));
+    UserACL userAcl = mock(UserACL.class);
+    IdentityManager identityManager = mock(IdentityManager.class);
+    UserPortalConfigService portalConfigService = mock(UserPortalConfigService.class);
+    PortalConfig site = mock(PortalConfig.class);
+    when(site.getName()).thenReturn("dw");
+    when(portalConfigService.getDefaultSite(anyString())).thenReturn(site);
+    ReflectionTestUtils.setField(spaceMcpTool, "userAcl", userAcl);
+    ReflectionTestUtils.setField(spaceMcpTool, "identityManager", identityManager);
+    ReflectionTestUtils.setField(spaceMcpTool, "portalConfigService", portalConfigService);
+    ReflectionTestUtils.setField(spaceMcpTool, "profilePropertyService", mock(ProfilePropertyService.class));
+    ReflectionTestUtils.setField(spaceMcpTool, "translationService", mock(TranslationService.class));
+    String[] members = new String[1100];
+    for (int i = 0; i < members.length; i++) {
+      members[i] = "user" + i;
+    }
+    org.exoplatform.social.core.identity.model.Identity reached =
+                                                                 new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                         "user1050");
+    reached.setEnable(true);
+    reached.setProfile(new Profile(reached));
+    when(identityManager.getOrCreateUserIdentity("user1050")).thenReturn(reached);
+    when(userAcl.hasAccessPermission(eq(UserAclPlugin.OBJECT_TYPE), anyString(), same(guest))).thenReturn(true);
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(members);
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.getSpaceMembers(SPACE_ID, tokens.tokenOf(1050, USERNAME, MEMBERS), 1).members().stream().map(m -> m.user().getUsername()).toList());
+      assertEquals(List.of("user1050"),
+                   spaceMcpTool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.MEMBER, tokens.tokenOf(1050, USERNAME, role(SpaceRole.MEMBER)), 1).users()
+                               .stream()
+                               .map(UserModel::getUsername)
+                               .toList());
+    }
   }
 
   /**
@@ -121,6 +315,7 @@ class SpaceMcpToolAclTest {
       }
     };
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
 
     try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
       commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
@@ -549,6 +744,73 @@ class SpaceMcpToolAclTest {
   }
 
   /**
+   * An answer read in a space lists the space's users as the asker may view
+   * them, the same as in a private conversation: no member of the space is
+   * checked (EXO-95671). An internal asker gets every invited user, zoe
+   * included though a member may not view her; a guest asker gets only the
+   * members they may view. Mutant: a members' check under the space scope,
+   * which drops zoe from the internal asker's invited users.
+   */
+  @Test
+  void spaceUserListsOfAnAnswerReadInASpaceFollowTheAsker() throws Exception {
+    SpaceMcpTool tool = scopedTool(new Long[] { SPACE_ID });
+    UserACL userAcl = (UserACL) ReflectionTestUtils.getField(tool, "userAcl");
+    Identity internal = new Identity(USERNAME, List.of(new MembershipEntry("/platform/users", "member")));
+    ConversationState.setCurrent(new ConversationState(internal));
+    Identity gina = new Identity("gina", List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+    when(userAcl.getUserIdentity("gina")).thenReturn(gina);
+    when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "zoe", gina)).thenReturn(false);
+    space.setVisibility(Space.PRIVATE);
+    space.setMembers(new String[] { "alice", "gina", "userc" });
+    space.setInvitedUsers(new String[] { "zoe", "userd" });
+
+    try (MockedStatic<CommonsUtils> commonsUtils = mockStatic(CommonsUtils.class)) {
+      commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://meeds.io");
+
+      SpaceUsersPageModel invited = tool.listUsersOfSpaceByRole(SPACE_ID, SpaceRole.INVITED, null, 10);
+      assertEquals(List.of("zoe", "userd"), invited.users().stream().map(UserModel::getUsername).toList());
+      verify(userAcl, never()).getUserIdentity("gina");
+
+      Identity guest = new Identity(USERNAME, List.of(new MembershipEntry(SpaceUtils.PLATFORM_EXTERNALS_GROUP, "member")));
+      ConversationState.setCurrent(new ConversationState(guest));
+      when(userAcl.hasAccessPermission(UserAclPlugin.OBJECT_TYPE, "userc", guest)).thenReturn(true);
+      SpaceMembersPageModel members = tool.getSpaceMembers(SPACE_ID, null, 10);
+      assertEquals(List.of("userc"), members.members().stream().map(m -> m.user().getUsername()).toList());
+    }
+  }
+
+  private SpaceMcpTool scopedTool(Long[] scope) {
+    SpaceMcpTool tool = new SpaceMcpTool() {
+      @Override
+      protected Long getScopeSpaceId() {
+        return scope[0];
+      }
+    };
+    UserACL userAcl = mock(UserACL.class);
+    IdentityManager identityManager = mock(IdentityManager.class);
+    UserPortalConfigService portalConfigService = mock(UserPortalConfigService.class);
+    PortalConfig site = mock(PortalConfig.class);
+    when(site.getName()).thenReturn("dw");
+    when(portalConfigService.getDefaultSite(anyString())).thenReturn(site);
+    ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
+    ReflectionTestUtils.setField(tool, "userAcl", userAcl);
+    ReflectionTestUtils.setField(tool, "identityManager", identityManager);
+    ReflectionTestUtils.setField(tool, "portalConfigService", portalConfigService);
+    ReflectionTestUtils.setField(tool, "profilePropertyService", mock(ProfilePropertyService.class));
+    ReflectionTestUtils.setField(tool, "translationService", mock(TranslationService.class));
+    for (String username : List.of("alice", "gina", "zoe", "userc", "userd")) {
+      org.exoplatform.social.core.identity.model.Identity identity =
+                                                                    new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                            username);
+      identity.setEnable(true);
+      identity.setProfile(new Profile(identity));
+      when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
+    }
+    return tool;
+  }
+
+  /**
    * @return the mocked list of the space's sub-spaces the current user can
    *         access, returned by the space service
    */
@@ -572,6 +834,7 @@ class SpaceMcpToolAclTest {
       }
     };
     ReflectionTestUtils.setField(tool, "spaceService", spaceService);
+    ReflectionTestUtils.setField(tool, "pageTokenService", tokens);
     return tool;
   }
 
@@ -608,6 +871,10 @@ class SpaceMcpToolAclTest {
     subSpace.setMembers(new String[0]);
     subSpace.setManagers(new String[0]);
     return subSpace;
+  }
+
+  private static String role(SpaceRole role) {
+    return "list_users_of_space_by_role:" + SPACE_ID + ":" + role;
   }
 
 }
