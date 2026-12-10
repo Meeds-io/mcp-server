@@ -61,8 +61,11 @@ import lombok.NoArgsConstructor;
  * {@value #ID_FORMAT_HEX32} for a JSON string of exactly 32 lowercase
  * hexadecimal digits, or {@value #ID_FORMAT_MATRIX_ROOM} for a JSON string
  * holding a Matrix room id, {@code !} and its local part, with or without
- * {@code :} and its server name and port; the last two are handed to the
- * resolver as sent. An {@code id_format} on another kind, or any other
+ * {@code :} and its server name and port, or {@value #ID_FORMAT_USERNAME} for
+ * a JSON string holding a username, letters, digits, {@code .}, {@code _},
+ * {@code -} and {@code @}; the last three are handed to the resolver as sent.
+ * A person belongs to several spaces: a resolver of people answers whether the
+ * person is in the call's space ({@code SpaceScopeResolver#isInSpace}). An {@code id_format} on another kind, or any other
  * value, makes the declaration malformed, and the tool is refused.
  * <p>
  * {@code space_admin: true} marks a tool whose use depends on a role in the
@@ -124,6 +127,9 @@ public class SpaceScopeDeclaration {
 
   /** The {@code id_format} value of a Matrix room id, with or without its server name. */
   public static final String ID_FORMAT_MATRIX_ROOM = "matrix_room";
+
+  /** The {@code id_format} value of a username, the id of a person. */
+  public static final String ID_FORMAT_USERNAME = "username";
 
   /** The {@code space_role} of a write any member of the space may have made for them. */
   public static final String SPACE_ROLE_MEMBER     = "member";
@@ -274,6 +280,14 @@ public class SpaceScopeDeclaration {
   }
 
   /**
+   * @return true when the object id is a username
+   */
+  @JsonIgnore
+  public boolean isUsernameId() {
+    return ID_FORMAT_USERNAME.equals(idFormat);
+  }
+
+  /**
    * @return true when no {@code id_format} is given, or an object
    *         declaration gives a known one; an {@code id_format} on any other
    *         kind, or an unknown value, isn't well formed
@@ -281,7 +295,8 @@ public class SpaceScopeDeclaration {
   private boolean isIdFormatWellFormed() {
     return idFormat == null
            || isObjectKind()
-              && (ID_FORMAT_NUMERIC.equals(idFormat) || ID_FORMAT_HEX32.equals(idFormat) || ID_FORMAT_MATRIX_ROOM.equals(idFormat));
+              && (ID_FORMAT_NUMERIC.equals(idFormat) || ID_FORMAT_HEX32.equals(idFormat) || ID_FORMAT_MATRIX_ROOM.equals(idFormat)
+                  || ID_FORMAT_USERNAME.equals(idFormat));
   }
 
   /**
