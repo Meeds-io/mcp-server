@@ -53,7 +53,8 @@ public interface SpaceScopeResolver {
    *          declaration says {@code id_format: hex32}, 32 lowercase
    *          hexadecimal digits exactly as sent, or, for
    *          {@code id_format: matrix_room}, a Matrix room id exactly as
-   *          sent, with or without its server name
+   *          sent, with or without its server name, or, for
+   *          {@code id_format: username}, a username exactly as sent
    * @return the id of the space the object belongs to, or null when it is
    *         missing, belongs to no space or can't be read
    */
@@ -80,6 +81,22 @@ public interface SpaceScopeResolver {
    */
   default Boolean canEdit(String objectId, String userName) {
     return Boolean.FALSE;
+  }
+
+  /**
+   * Tells whether an object that {@link #spaceOf(String)} ties to no single
+   * space is in the call's space: a person, who is a member of many spaces,
+   * for a resolver of people. Asked only when {@link #spaceOf(String)} answers
+   * null; the default answers false, so an object of one space is decided by
+   * {@link #spaceOf(String)} alone. Like it, it reads as the system and must
+   * not throw; an exception is read as "no".
+   *
+   * @param objectId the object's id, as {@link #spaceOf(String)} receives it
+   * @param spaceId the id of the call's space
+   * @return true when the object is in that space
+   */
+  default boolean isInSpace(String objectId, long spaceId) {
+    return false;
   }
 
 }
