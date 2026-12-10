@@ -595,6 +595,13 @@ class McpToolSpaceScopeServiceTest {
   /**
    * @return a read-only by-id tool whose id is a hexadecimal node id
    */
+  /**
+   * @return the space scope of a write reaching a person by username
+   */
+  private static SpaceScopeDeclaration memberDeclaration() {
+    return new SpaceScopeDeclaration(null, null, "username", "space_member", false, List.of("text"), null, false, "username", "member");
+  }
+
   private static SimpleToolDefinition hexRead() {
     return definition("get_document_by_id", true, hexDeclaration("hex32"));
   }
@@ -642,6 +649,11 @@ class McpToolSpaceScopeServiceTest {
     assertThat(hexDeclaration("HEX32").isWellFormedFor(false)).isFalse();
     assertThat(hexDeclaration("hex").isWellFormedFor(false)).isFalse();
     assertThat(hexDeclaration("").isWellFormedFor(false)).isFalse();
+    assertThat(hexDeclaration("username").isWellFormedFor(true)).isTrue();
+    assertThat(hexDeclaration("username").isUsernameId()).isTrue();
+    assertThat(hexDeclaration("USERNAME").isWellFormedFor(true)).isFalse();
+    assertThat(new SpaceScopeDeclaration("space_id", null, null, null, false, null, null, false, "username", null).isWellFormedFor(false))
+                                                                                                                                  .isFalse();
 
     SpaceScopeDeclaration onSpace = spaceDeclaration("use_scope");
     onSpace.setIdFormat("hex32");
@@ -737,6 +749,55 @@ class McpToolSpaceScopeServiceTest {
     }
     assertRefused(() -> service.enforce("get_chat_messages", read, "{\"conversation_id\":12}", SCOPED), "isn't one of them");
     verify(resolver, never()).spaceOf("12");
+  }
+
+  /**
+   * A person, named by username, is in no single space: the call runs when the
+   * resolver says the person is in the call's space, the resolver asked with
+   * the username exactly as sent and the call's space; a person elsewhere, a
+   * resolver that fails and a value that is no username are refused, the last
+   * without asking the resolver (EXO-97175).
+   * Mutants: isInSpace not asked when spaceOf answers null, asked with another
+   * space, its failure read as yes, the username format not checked.
+   */
+  @Test
+  void personRunsWhenTheResolverSaysTheyAreInTheCallsSpace() {
+    SpaceScopeResolver resolver = resolver("space_member");
+    when(resolver.isInSpace("mary.o-brien", SPACE_ID)).thenReturn(true);
+    when(resolver.isInSpace("zoe", SPACE_ID)).thenReturn(false);
+    when(resolver.isInSpace("boom", SPACE_ID)).thenThrow(new IllegalStateException("unreadable"));
+    SimpleToolDefinition write = definition("send_direct_message", false, memberDeclaration());
+
+    String member = "{\"username\":\"mary.o-brien\",\"text\":\"hi\"}";
+    assertThat(service.enforce("send_direct_message", write, member, PROPOSAL)).isSameAs(member);
+    assertRefused(() -> service.enforce("send_direct_message", write, "{\"username\":\"zoe\",\"text\":\"hi\"}", PROPOSAL),
+                  "isn't one of them");
+    assertRefused(() -> service.enforce("send_direct_message", write, "{\"username\":\"boom\",\"text\":\"hi\"}", PROPOSAL),
+                  "isn't one of them");
+
+    List<String> notUsernames = List.of("", "mary o", "mary/o", "mary;o", "a".repeat(101));
+    for (String value : notUsernames) {
+      assertRefused(() -> service.enforce("send_direct_message", write, "{\"username\":\"" + value + "\"}", PROPOSAL),
+                    "isn't one of them");
+      verify(resolver, never()).isInSpace(value, SPACE_ID);
+    }
+    assertRefused(() -> service.enforce("send_direct_message", write, "{\"username\":12}", PROPOSAL), "isn't one of them");
+    verify(resolver, never()).isInSpace(org.mockito.ArgumentMatchers.eq("12"), org.mockito.ArgumentMatchers.anyLong());
+  }
+
+  /**
+   * A resolver of one-space objects answers its space and is never asked
+   * isInSpace; one that answers no space and does not override isInSpace
+   * refuses, as before.
+   * Mutant: isInSpace asked when spaceOf answered a space.
+   */
+  @Test
+  void anObjectOfOneSpaceIsDecidedBySpaceOfAlone() {
+    SpaceScopeResolver resolver = resolver("activity");
+    when(resolver.spaceOf("7")).thenReturn(13L);
+
+    assertRefused(() -> service.enforce("get_activity", objectRead(), "{\"activity_id\":7}", SCOPED), "isn't one of them");
+    verify(resolver, never()).isInSpace(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong());
   }
 
   /**
