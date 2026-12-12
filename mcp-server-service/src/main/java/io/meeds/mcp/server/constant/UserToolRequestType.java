@@ -34,6 +34,12 @@ public enum UserToolRequestType {
    * space) or the call's arguments aren't available to such a call. Nobody
    * refused it.
    */
-  TOOL_EXECUTION_OUT_OF_SCOPE;
+  TOOL_EXECUTION_OUT_OF_SCOPE,
+
+  /**
+   * The user kept the approval card for later: the call was not run and not
+   * declined; the chat may store it so that it is decided later.
+   */
+  APPROVAL_KEPT;
 
 }

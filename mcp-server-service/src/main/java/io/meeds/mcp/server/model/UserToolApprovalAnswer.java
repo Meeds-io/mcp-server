@@ -41,6 +41,9 @@ public class UserToolApprovalAnswer {
 
   private boolean      approved;
 
+  /** Whether the user kept the card for later: never approved then. */
+  private boolean      kept;
+
   /** The standing approval created by an "Always allow" answer, or null. */
   private McpToolGrant grant;
 

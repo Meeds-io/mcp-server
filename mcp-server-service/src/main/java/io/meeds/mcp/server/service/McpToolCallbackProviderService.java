@@ -81,6 +81,7 @@ import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.SpaceScopeRefusedException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
 import io.meeds.mcp.server.model.UserToolRefusedException;
@@ -285,7 +286,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // a call outside the run's space, or one its tool refuses before its
         // approval, is an expected refusal, not an incident
         throw e;
-      } catch (UserToolDeniedException | UserToolTimeoutException e) {
+      } catch (UserToolDeniedException | UserToolTimeoutException | UserToolKeptException e) {
         // the user's own answer, or no answer, to an approval card: not an incident
         if (log.isDebugEnabled()) {
           log.debug("Tool call not run, with input '{}'", redactBase64ForPublication(toolInput), e);
@@ -424,6 +425,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         throw e;
       } catch (UserToolTimeoutException e) {
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_TIMEOUT)
+                                                                  .completed(true)
+                                                                  .build());
+        throw e;
+      } catch (UserToolKeptException e) {
+        // kept for later by the user: not run, not declined
+        mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_KEPT)
                                                                   .completed(true)
                                                                   .build());
         throw e;
@@ -636,6 +643,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * @param alwaysAsk        whether the tool is marked "always ask"
      * @param executionBuilder the trace builder of the call
      * @throws UserToolDeniedException when the user denies the call
+     * @throws UserToolKeptException   when the user keeps the card for later
      */
     private void approveCall(String id,
                              String turnId,

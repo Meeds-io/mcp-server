@@ -74,6 +74,7 @@ import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolExecution;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 
 import lombok.SneakyThrows;
@@ -625,6 +626,87 @@ class McpToolApprovalServiceTest {
 
     assertThat(getAnswers().get(REQUEST_ID).isApproved()).isFalse();
     verify(grantService, never()).createGrant(any(), any(), any());
+  }
+
+  /**
+   * A card kept for later ends the wait with {@link UserToolKeptException},
+   * never approved, and publishes {@code APPROVAL_KEPT} rather than an answer
+   * or a timeout, so the chat records it as kept and not as declined.
+   */
+  @Test
+  @SneakyThrows
+  void keepAnswerEndsTheWaitAsKeptNeverApproved() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    service.receiveKeepAnswer(REQUEST_ID, WS_CLIENT_ID);
+
+    assertThatThrownBy(() -> future.get(1, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class)
+                                                              .hasMessageContaining(McpToolApprovalService.KEPT_RESULT);
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues()).extracting(payload -> payload.get("type"))
+                                     .contains("APPROVAL_KEPT")
+                                     .doesNotContain("APPROVAL_ANSWER", "APPROVAL_TIMEOUT");
+  }
+
+  /**
+   * Keep is an answer like any other: the first one counts, so a keep after
+   * an approval changes nothing and an approval after a keep changes nothing.
+   */
+  @Test
+  @SneakyThrows
+  void keepAnswerIsTheFirstAnswerOrNothing() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+    putRequestAndAnswer("other", USERNAME);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+
+    service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
+    service.receiveKeepAnswer(REQUEST_ID, WS_CLIENT_ID);
+    service.receiveKeepAnswer("other", WS_CLIENT_ID);
+    service.receiveAnswer("other", WS_CLIENT_ID, true);
+
+    assertThat(getAnswers().get(REQUEST_ID).isApproved()).isTrue();
+    assertThat(getAnswers().get(REQUEST_ID).isKept()).isFalse();
+    assertThat(getAnswers().get("other").isKept()).isTrue();
+    assertThat(getAnswers().get("other").isApproved()).isFalse();
+  }
+
+  /**
+   * Only the client subscribed as the requesting user may keep a card.
+   */
+  @Test
+  void keepAnswerFromAnotherClientIsRefused() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(false);
+
+    assertThatThrownBy(() -> service.receiveKeepAnswer(REQUEST_ID, WS_CLIENT_ID)).isInstanceOf(IllegalAccessException.class);
+    assertThat(getAnswers().get(REQUEST_ID).isAnswered()).isFalse();
+  }
+
+  /**
+   * The listener reads {@code answer:<id>:keep} as a keep, not as a denial.
+   */
+  @Test
+  void webSocketListenerParsesKeepAnswer() {
+    McpToolApprovalService.WebSocketServerListener listener = service.new WebSocketServerListener();
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+    when(channel.getId()).thenReturn(COMETD_CHANNEL);
+    when(message.getData()).thenReturn("answer:%s:keep".formatted(REQUEST_ID));
+    when(serverSession.getId()).thenReturn(WS_CLIENT_ID);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+
+    boolean handled = listener.onMessage(serverSession, channel, message);
+
+    assertThat(handled).isTrue();
+    assertThat(getAnswers().get(REQUEST_ID).isAnswered()).isTrue();
+    assertThat(getAnswers().get(REQUEST_ID).isKept()).isTrue();
+    assertThat(getAnswers().get(REQUEST_ID).isApproved()).isFalse();
   }
 
   /**

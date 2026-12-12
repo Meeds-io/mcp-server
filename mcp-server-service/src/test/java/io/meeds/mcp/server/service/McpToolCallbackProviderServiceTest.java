@@ -102,6 +102,7 @@ import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.plugin.SpaceScopeResolver;
@@ -645,6 +646,26 @@ class McpToolCallbackProviderServiceTest {
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(false);
 
     assertThrows(io.meeds.mcp.server.model.UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+  }
+
+  /**
+   * A card kept for later ends the call with {@link UserToolKeptException}:
+   * the tool never runs, and the call is traced as kept, never as denied or
+   * timed out, so the chat does not read it as the user's refusal.
+   */
+  @Test
+  void call_cardKeptForLater_isTracedAsKeptAndNotRun() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+                                                                                                                  .thenThrow(new UserToolKeptException(McpToolApprovalService.KEPT_RESULT));
+
+    UserToolKeptException e = assertThrows(UserToolKeptException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertEquals(McpToolApprovalService.KEPT_RESULT, e.getMessage());
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_KEPT));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_TIMEOUT));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
   }
 
   /**
