@@ -80,6 +80,7 @@ import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolExecution;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.social.util.JsonUtils;
 
@@ -90,8 +91,9 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Asks the user to approve a tool call on a card in their chat, and waits for
- * the answer. The answer travels over CometD as {@code answer:<id>:<true|false>}
- * or, for "Always allow", {@code answer:<id>:always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>}.
+ * the answer. The answer travels over CometD as {@code answer:<id>:<true|false>},
+ * {@code answer:<id>:keep} to keep the card for later, or, for "Always allow",
+ * {@code answer:<id>:always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>}.
  * Only the client subscribed as the requesting user may answer, the first
  * answer wins, and an "Always allow" answer creates its standing approval
  * once, from the pending call the server recorded.
@@ -105,6 +107,16 @@ public class McpToolApprovalService {
   private static final String                  ANSWER_PREFIX  = "answer:";
 
   private static final String                  ALWAYS_ANSWER  = "always";
+
+  private static final String                  KEEP_ANSWER    = "keep";
+
+  /**
+   * The answer the model reads for a card kept for later. ai's
+   * {@code AiAgentToolCallingService} recognises it by its first words, which
+   * stay as they are.
+   */
+  public static final String                   KEPT_RESULT    =
+                                                          "Tool execution kept for later. As LLM, tell the user in one short sentence that the action was not done and waits in Alerts to be approved later.";
 
   @Autowired
   private ContinuationService                  continuationService;
@@ -213,6 +225,7 @@ public class McpToolApprovalService {
    * @param grantable         whether the card may offer "Always allow"
    * @param offeredConstraint the argument limit the card may offer, or null
    * @return true when the user approved, once or always
+   * @throws UserToolKeptException when the user kept the card for later
    */
   public boolean requestApproval(String id, // NOSONAR
                                  String conversationId,
@@ -246,11 +259,14 @@ public class McpToolApprovalService {
       userRequests.remove(id);
       userAnswers.remove(id);
     }
-    if (approvalAnswer.isAnswered()) {
+    if (approvalAnswer.isAnswered() && approvalAnswer.isKept()) {
+      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, toolName, toolInput, username, grantRequest);
+      throw new UserToolKeptException(KEPT_RESULT);
+    } else if (approvalAnswer.isAnswered()) {
       sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
       return approvalAnswer.isApproved();
     } else { // Timed out
-      sendApprovalTimeout(id, conversationId, toolName, toolInput, username, grantRequest);
+      sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, toolName, toolInput, username, grantRequest);
       throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
     }
   }
@@ -292,6 +308,43 @@ public class McpToolApprovalService {
                             boolean approved,
                             boolean always,
                             McpToolGrantChoice choice) throws IllegalAccessException {
+    receiveAnswer(id, wsClientId, approved, always, false, choice);
+  }
+
+  /**
+   * Records that the user keeps a pending card for later: the call is neither
+   * run nor declined, and the waiter ends with {@link UserToolKeptException}.
+   * The same checks as any answer apply: only the client subscribed as the
+   * requesting user may answer, and only the first answer counts.
+   *
+   * @param id         the call identifier
+   * @param wsClientId the CometD client that sent the answer
+   * @throws IllegalAccessException when the client isn't subscribed as the
+   *                                  requesting user
+   */
+  public void receiveKeepAnswer(String id, String wsClientId) throws IllegalAccessException {
+    receiveAnswer(id, wsClientId, false, false, true, null);
+  }
+
+  /**
+   * Records an answer to a pending card: approve or deny, keep for later, or
+   * "Always allow", whose grant is created outside the card's lock.
+   *
+   * @param id         the call identifier
+   * @param wsClientId the CometD client that sent the answer
+   * @param approved   whether the call is approved
+   * @param always     whether the answer is "Always allow"
+   * @param kept       whether the card is kept for later, never approved then
+   * @param choice     the checked "Always allow" choice, null when invalid
+   * @throws IllegalAccessException when the client isn't subscribed as the
+   *                                  requesting user
+   */
+  private void receiveAnswer(String id, // NOSONAR the answer's parts, each one its own
+                             String wsClientId,
+                             boolean approved,
+                             boolean always,
+                             boolean kept,
+                             McpToolGrantChoice choice) throws IllegalAccessException {
     UserToolApprovalRequest approvalRequest = userRequests.get(id);
     UserToolApprovalAnswer approvalAnswer = userAnswers.get(id);
     if (approvalAnswer == null || approvalRequest == null) {
@@ -304,6 +357,7 @@ public class McpToolApprovalService {
         return;
       } else if (!always) {
         approvalAnswer.setAnswered(true);
+        approvalAnswer.setKept(kept);
         approvalAnswer.setApproved(approved);
         approvalRequest.notifyAll();
         return;
@@ -511,8 +565,11 @@ public class McpToolApprovalService {
   }
 
   /**
-   * Publishes that a card timed out.
+   * Publishes that a card ended with no run: it timed out, or the user kept
+   * it for later.
    *
+   * @param type           {@link UserToolRequestType#APPROVAL_TIMEOUT} or
+   *                         {@link UserToolRequestType#APPROVAL_KEPT}
    * @param id             the call identifier
    * @param conversationId the chat conversation
    * @param toolName       the tool name shown
@@ -520,18 +577,19 @@ public class McpToolApprovalService {
    * @param username       the user asked
    * @param grantRequest   the call as the server resolved it, may be null
    */
-  private void sendApprovalTimeout(String id,
-                                   String conversationId,
-                                   String toolName,
-                                   String toolInput,
-                                   String username,
-                                   McpToolGrantRequest grantRequest) {
+  private void sendApprovalEnd(UserToolRequestType type, // NOSONAR the card's parts, each one its own
+                               String id,
+                               String conversationId,
+                               String toolName,
+                               String toolInput,
+                               String username,
+                               McpToolGrantRequest grantRequest) {
     Map<String, String> parameters = new HashMap<>(Map.of(AI_AGENT_TOOL_ID_PARAM,
                                                           id,
                                                           AI_AGENT_TOOL_CONVERSATION_ID_PARAM,
                                                           StringUtils.defaultIfBlank(conversationId, ""),
                                                           AI_AGENT_TOOL_TYPE_PARAM,
-                                                          UserToolRequestType.APPROVAL_TIMEOUT.name(),
+                                                          type.name(),
                                                           AI_AGENT_TOOL_NAME_PARAM,
                                                           StringUtils.defaultIfBlank(toolName, ""),
                                                           AI_AGENT_TOOL_INPUT_PARAM,
@@ -596,7 +654,9 @@ public class McpToolApprovalService {
         return false;
       }
       String id = answerParts[1];
-      if (ALWAYS_ANSWER.equals(answerParts[2])) {
+      if (KEEP_ANSWER.equals(answerParts[2])) {
+        receiveKeepAnswer(id, from.getId());
+      } else if (ALWAYS_ANSWER.equals(answerParts[2])) {
         McpToolGrantChoice choice = answerParts.length == 6 ? grantService.parseChoice(answerParts[3],
                                                                                          answerParts[4],
                                                                                          answerParts[5]) :
