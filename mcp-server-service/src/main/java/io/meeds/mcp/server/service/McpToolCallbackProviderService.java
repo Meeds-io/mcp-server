@@ -89,6 +89,7 @@ import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.SpaceScopeRefusedException;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
 import io.meeds.mcp.server.model.UserToolRefusedException;
@@ -454,6 +455,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                   .completed(true)
                                                                   .build());
         throw e;
+      } catch (UserToolKeptException e) {
+        // kept for later by the user: not run, not declined
+        mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_KEPT)
+                                                                  .completed(true)
+                                                                  .build());
+        throw e;
       } catch (Exception e) {
         // Spring AI's MethodToolCallback wraps the tool method's exception in a
         // ToolExecutionException, and a proxied tool's undeclared checked
@@ -526,7 +533,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           || e instanceof McpToolPrecheckRefusedException
           || e instanceof UserToolDeniedException
           || e instanceof UserToolRefusedException
-          || e instanceof UserToolTimeoutException;
+          || e instanceof UserToolTimeoutException
+          || e instanceof UserToolKeptException;
     }
 
     private void checkAllowed(Authentication authentication) throws IllegalAccessException {
@@ -823,6 +831,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      *         false when it ran under a standing approval or was approved on
      *         a card
      * @throws UserToolDeniedException when the user denies the call
+     * @throws UserToolKeptException   when the user keeps the card for later
      */
     private boolean approveCall(String id, // NOSONAR the call's parts, each one its own
                              String turnId,
