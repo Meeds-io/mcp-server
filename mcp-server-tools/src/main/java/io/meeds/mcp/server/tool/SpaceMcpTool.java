@@ -54,6 +54,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.model.AvatarAttachment;
 import org.exoplatform.social.core.model.BannerAttachment;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
+import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.space.SpaceException;
 import org.exoplatform.social.core.space.SpaceFilter;
 import org.exoplatform.social.core.space.model.Space;
@@ -99,6 +100,9 @@ public class SpaceMcpTool implements McpToolPlugin {
   private static final String     MSG_SPACE_ALL_MANAGERS   = "Removing these users would leave space '%s' without a manager. Promote another member to manager first.";
 
   private static final String     MSG_SPACE_USER_NOT_DELETER = "Space with Id '%s' can't be deleted by current user";
+
+  /** What the space service says of a member it can't remove, bound through a group. */
+  private static final String     BOUND_MEMBER_CODE        = "space.cantLeaveBoundSpace";
 
   @Autowired
   private SpaceService            spaceService;
@@ -146,23 +150,48 @@ public class SpaceMcpTool implements McpToolPlugin {
     SpaceRegistration spaceRegistration = toSpaceRegistration(registration);
     spaceToCreate.setRegistration(spaceRegistration == null ? null : spaceRegistration.name().toLowerCase());
     String currentUsername = getCurrentUserName();
-    Space createdSpace;
     if (parentSpaceId != null && parentSpaceId > 0) {
       Space parentSpace = spaceService.getSpaceById(parentSpaceId);
       if (parentSpace == null) {
         throw new IllegalArgumentException("Parent space with id '%s' doesn't exist. Use get_my_spaces or get_all_spaces to find a valid parent space.".formatted(parentSpaceId));
       }
       checkSubspaceAllowed(parentSpace, spaceTemplateId);
-      createdSpace = spaceService.createSpace(spaceToCreate,
-                                              currentUsername,
-                                              getUserIdentities(identityManager, usernamesToInvite),
-                                              parentSpaceId);
-    } else {
-      createdSpace = spaceService.createSpace(spaceToCreate,
-                                              currentUsername,
-                                              getUserIdentities(identityManager, usernamesToInvite));
+    }
+    List<Identity> identitiesToInvite = getUserIdentities(identityManager, usernamesToInvite);
+    Space createdSpace;
+    try {
+      createdSpace = parentSpaceId != null && parentSpaceId > 0 ?
+                                                                spaceService.createSpace(spaceToCreate,
+                                                                                         currentUsername,
+                                                                                         identitiesToInvite,
+                                                                                         parentSpaceId) :
+                                                                spaceService.createSpace(spaceToCreate,
+                                                                                         currentUsername,
+                                                                                         identitiesToInvite);
+    } catch (SpaceException e) {
+      throw toRefusal(e, spaceTemplateId);
     }
     return toSpaceModel(spaceService, createdSpace, currentUsername);
+  }
+
+  /**
+   * Translates what the space service refuses to create into a refusal that
+   * tells the model what to send instead.
+   *
+   * @param e               what the space service threw
+   * @param spaceTemplateId the template asked for
+   * @return the refusal
+   * @throws SpaceException the given exception, when it is a failure
+   */
+  private ToolRefusalException toRefusal(SpaceException e, long spaceTemplateId) throws SpaceException {
+    return switch (e.getCode()) {
+    case INVALID_SPACE_NAME -> new ToolRefusalException("The space name must have between 3 and 200 characters. Change 'name'.");
+    case UNKNOWN_SPACE_TEMPLATE -> new ToolRefusalException("Space template '%s' doesn't exist or is disabled. Use list_space_templates to pick another 'space_template_id'.".formatted(spaceTemplateId));
+    case SPACE_PERMISSION -> new ToolRefusalException("%s. Use list_space_templates to pick another 'space_template_id'.".formatted(e.getMessage()));
+    case SUBSPACES_LIMIT_REACHED -> new ToolRefusalException("%s. Change 'parent_space_id' or 'space_template_id'.".formatted(e.getMessage()));
+    case SUBSPACES_PERMISSIONS -> new ToolRefusalException("%s. Set 'parent_space_id' to a space the user is a member of, see get_my_spaces.".formatted(e.getMessage()));
+    default -> throw e;
+    };
   }
 
   /**
@@ -363,7 +392,10 @@ public class SpaceMcpTool implements McpToolPlugin {
         }
         checkNotOnlyManager(current, u);
         current.setEditor(currentUsername);
-        spaceService.removeMember(current, u);
+        removeMember(current,
+                     u,
+                     "User '%s' is a member of space '%s' through a group bound to it, and can't be removed from the space. An administrator can remove the user from that group.".formatted(u,
+                                                                                                                                                                                              current.getDisplayName()));
       });
     }
   }
@@ -559,8 +591,27 @@ public class SpaceMcpTool implements McpToolPlugin {
     if (spaceService.isManager(space, currentUsername) && space.getManagers().length <= 1) {
       throw new ToolRefusalException("You are the only manager of space '%s'. Promote another member to manager before leaving.".formatted(space.getDisplayName()));
     }
-    spaceService.removeMember(space, currentUsername);
+    removeMember(space,
+                 currentUsername,
+                 "You are a member of space '%s' through a group bound to it, and can't leave it. An administrator can remove you from that group.".formatted(space.getDisplayName()));
     return toSpaceModel(spaceService, space, currentUsername);
+  }
+
+  /**
+   * Removes a member from a space, refused for a member bound to the space
+   * through a group.
+   *
+   * @param space    the space
+   * @param username the member
+   * @param refusal  what the model reads of that refusal
+   */
+  private void removeMember(Space space, String username, String refusal) {
+    try {
+      spaceService.removeMember(space, username);
+    } catch (IllegalStateException e) {
+      // The space service gives this refusal no type of its own
+      throw BOUND_MEMBER_CODE.equals(e.getMessage()) ? new ToolRefusalException(refusal) : e;
+    }
   }
 
   public SpaceModel acceptSpaceInvitation(long spaceId) throws ObjectNotFoundException {
@@ -870,7 +921,7 @@ public class SpaceMcpTool implements McpToolPlugin {
         space = spaceService.updateSpaceBanner(space, username);
       }
     } catch (IOException e) {
-      throw new IllegalStateException("Could not update the space image: " + e.getMessage());
+      throw new IllegalStateException("Could not update the space image: " + e.getMessage(), e);
     }
     return toSpaceModel(spaceService, space, username);
   }

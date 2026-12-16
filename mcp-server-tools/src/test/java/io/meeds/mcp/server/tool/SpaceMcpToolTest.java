@@ -217,6 +217,22 @@ class SpaceMcpToolTest extends IntegrationTestBase {
                                                 999999L));
   }
 
+  /**
+   * The space service's own check of the name reaches the model as a refusal.
+   */
+  @Test
+  void createSpaceWithATooShortNameIsRefused() {
+    ToolRefusalException refusal = assertThrows(ToolRefusalException.class,
+                                                () -> spaceMcpTool.createSpace(resolveTemplateId(),
+                                                                               "ab",
+                                                                               null,
+                                                                               Visibility.LISTED,
+                                                                               Registration.OPEN,
+                                                                               List.of(),
+                                                                               null));
+    assertTrue(refusal.getMessage().contains("between 3 and 200 characters"), refusal.getMessage());
+  }
+
   @Test
   void createSubSpaceUnderTemplateThatDisallowsSubspacesFails() throws Exception {
     SpaceModel parent = createTestSpace();

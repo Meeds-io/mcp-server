@@ -560,7 +560,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } catch (RuntimeException e) {
       deleteActivityQuietly(String.valueOf(model.id()));
       throw new IllegalStateException("The image could not be attached, so the post was not created: " + e.getMessage()
-          + ". Nothing was posted; retry create_activity_with_image.");
+          + ". Nothing was posted; retry create_activity_with_image.", e);
     }
     return toActivityModel(String.valueOf(model.id()));
   }
@@ -669,7 +669,7 @@ public class ActivityMcpTool implements McpToolPlugin {
       }
       attachmentService.saveAttachment(detail, objectType, objectId, null, userIdentityId);
     } catch (IOException | ObjectAlreadyExistsException | ObjectNotFoundException e) {
-      throw new IllegalStateException("Could not attach the image: " + e.getMessage());
+      throw new IllegalStateException("Could not attach the image: " + e.getMessage(), e);
     } finally {
       UploadToolUtils.release(uploadService, uploadId);
     }
@@ -1154,7 +1154,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } catch (RuntimeException e) {
       deleteActivityQuietly(commentActivityId);
       throw new IllegalStateException("The image could not be attached, so the comment was not created: " + e.getMessage()
-          + ". Nothing was posted; retry create_activity_comment_with_image.");
+          + ". Nothing was posted; retry create_activity_comment_with_image.", e);
     }
     return toActivityCommentModel(commentActivityId);
   }

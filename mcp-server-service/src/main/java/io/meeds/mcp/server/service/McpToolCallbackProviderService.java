@@ -35,6 +35,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -405,6 +406,11 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // (e.g. "provide exactly one image source", "The image URL returned HTTP
         // 429.") reaches the LLM instead of the generic explanation below.
         Throwable cause = e instanceof ToolExecutionException && e.getCause() != null ? e.getCause() : e;
+        if (cause instanceof UndeclaredThrowableException undeclared && undeclared.getUndeclaredThrowable() != null) {
+          // A tool of another addon is called through a proxy, which wraps a
+          // checked exception the method throws without declaring it
+          cause = undeclared.getUndeclaredThrowable();
+        }
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_ERROR)
                                                                   .toolOutput("Error: %s".formatted(cause.getMessage()))
                                                                   .completed(true)
@@ -420,9 +426,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           // throws a Jackson exception itself can't be told from the former.
           // The 'ai' addon recognizes both texts by their start, "Error calling
           // Tool '"
-          boolean invalidArgument = e instanceof ToolExecutionException && cause instanceof JacksonException;
-          String explanation = invalidArgument ? LLM_ERROR_EXPLANATION : LLM_FAILURE_EXPLANATION;
-          throw new IllegalStateException(explanation.formatted(toolMethod.getName(), redactBase64ForPublication(toolInput)), e);
+          String publishedInput = redactBase64ForPublication(toolInput);
+          if (e instanceof ToolExecutionException && cause instanceof JacksonException) {
+            throw new IllegalArgumentException(LLM_ERROR_EXPLANATION.formatted(toolMethod.getName(), publishedInput), e);
+          } else {
+            throw new IllegalStateException(LLM_FAILURE_EXPLANATION.formatted(toolMethod.getName(), publishedInput), e);
+          }
         }
       } finally {
         ConversationState.setCurrent(null);
@@ -432,11 +441,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     /**
      * Logs a call that ended with an exception, once, whether it was refused,
      * failed in the tool or failed around it. A refusal is a normal answer to
-     * the caller, logged at DEBUG. An invalid argument is one
-     * WARN line without its stack trace, kept visible since a storage engine
-     * throws the same exception type on a real failure. Anything else is an
-     * ERROR with its cause. Spring AI logs its own WARN before it, for an
-     * argument it can't convert.
+     * the caller, logged at DEBUG. An invalid argument is a WARN with its
+     * cause, since a storage engine throws the same exception type on a real
+     * failure. Anything else is an ERROR with its cause. Spring AI logs its own
+     * WARN before ours, for an argument it can't convert.
      *
      * @param toolInput the call input
      * @param e         what ended the call
@@ -449,12 +457,11 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           log.debug("Tool '{}#{}' call refused, with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
         }
       } else if (e instanceof IllegalArgumentException) {
-        log.warn("Tool '{}#{}' call has an invalid argument: {}. Input: {}",
+        log.warn("Tool '{}#{}' call has an invalid argument, with input: {}",
                  toolClass,
                  toolName,
-                 e.getMessage(),
-                 redactBase64ForPublication(toolInput));
-        log.debug("Tool '{}#{}' call has an invalid argument", toolClass, toolName, e);
+                 redactBase64ForPublication(toolInput),
+                 e);
       } else {
         log.error("Error calling Tool '{}#{}' with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
       }

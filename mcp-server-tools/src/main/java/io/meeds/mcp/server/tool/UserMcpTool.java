@@ -276,7 +276,7 @@ public class UserMcpTool implements McpToolPlugin {
       }
       identityManager.updateProfile(profile, username, true);
     } catch (IOException e) {
-      throw new IllegalStateException("Could not update the profile image: " + e.getMessage());
+      throw new IllegalStateException("Could not update the profile image: " + e.getMessage(), e);
     }
     return getMyUserInformation();
   }
