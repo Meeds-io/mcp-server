@@ -91,6 +91,7 @@ import io.modelcontextprotocol.server.McpSyncServer;
 import lombok.AllArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.JacksonException;
 
 @AllArgsConstructor
 @Slf4j
@@ -209,6 +210,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private static final String          LLM_ERROR_EXPLANATION            =
                                                              "Error calling Tool '%s'. Please check the allowed Tool input types. The original input was: %s.";
 
+    private static final String          LLM_FAILURE_EXPLANATION          =
+                                                             "Error calling Tool '%s'. It failed while it was running. The original input was: %s.";
+
     private static final String          LLM_ALWAYS_ASK_EXPLANATION       =
                                                              "Tool '%s' requires the user's approval every time, and this caller can't ask for it. As LLM, tell the user that this tool can't be executed from here.";
 
@@ -268,17 +272,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         String username = getCurrentUserName();
         Identity userIdentity = userAcl.getUserIdentity(username);
         return call(toolInput, toolContext, userIdentity);
-      } catch (SpaceScopeRefusedException e) {
-        // a call outside the run's space is an expected refusal, not an incident
-        throw e;
-      } catch (UserToolDeniedException | UserToolTimeoutException e) {
-        // the user's own answer, or no answer, to an approval card: not an incident
-        if (log.isDebugEnabled()) {
-          log.debug("Tool call not run, with input '{}'", redactBase64ForPublication(toolInput), e);
-        }
-        throw e;
       } catch (Exception e) {
-        log.warn("Error while call Tool with input '{}'", redactBase64ForPublication(toolInput), e);
+        logFailure(toolInput, e);
         throw e;
       }
     }
@@ -413,24 +408,61 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                   .toolOutput("Error: %s".formatted(cause.getMessage()))
                                                                   .completed(true)
                                                                   .build());
-        log.error("Error calling Tool '{}#{}' with input: {}",
-                  toolObject.getClass().getName(),
-                  toolMethod.getName(),
-                  redactBase64ForPublication(toolInput),
-                  cause);
         if (cause instanceof IllegalArgumentException
             || cause instanceof IllegalStateException
             || cause instanceof ObjectNotFoundException
             || cause instanceof IllegalAccessException) {
           throw (Exception) cause;
         } else {
-          throw new IllegalStateException(LLM_ERROR_EXPLANATION.formatted(toolMethod.getName(),
-                                                                          redactBase64ForPublication(toolInput)),
-                                          e);
+          // Spring AI wraps the Jackson exception of an argument it can't
+          // convert, but not the one of a result it can't write. The 'ai' addon
+          // recognizes both texts by their start, "Error calling Tool '"
+          boolean invalidArgument = e instanceof ToolExecutionException && cause instanceof JacksonException;
+          String explanation = invalidArgument ? LLM_ERROR_EXPLANATION : LLM_FAILURE_EXPLANATION;
+          throw new IllegalStateException(explanation.formatted(toolMethod.getName(), redactBase64ForPublication(toolInput)), e);
         }
       } finally {
         ConversationState.setCurrent(null);
       }
+    }
+
+    /**
+     * Logs a call that ended with an exception, once, whether it was refused,
+     * failed in the tool or failed around it. A refusal is a normal answer to
+     * the caller, logged at DEBUG. An invalid argument is one
+     * WARN line without its stack trace, kept visible since a storage engine
+     * throws the same exception type on a real failure. Anything else is an
+     * ERROR with its cause.
+     *
+     * @param toolInput the call input
+     * @param e         what ended the call
+     */
+    private void logFailure(String toolInput, Exception e) {
+      String toolClass = toolObject.getClass().getName();
+      String toolName = toolMethod.getName();
+      if (isRefusal(e)) {
+        if (log.isDebugEnabled()) {
+          log.debug("Tool '{}#{}' call refused, with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
+        }
+      } else if (e instanceof IllegalArgumentException) {
+        log.warn("Tool '{}#{}' call has an invalid argument: {}. Input: {}",
+                 toolClass,
+                 toolName,
+                 e.getMessage(),
+                 redactBase64ForPublication(toolInput));
+        log.debug("Tool '{}#{}' call has an invalid argument", toolClass, toolName, e);
+      } else {
+        log.error("Error calling Tool '{}#{}' with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
+      }
+    }
+
+    private boolean isRefusal(Exception e) {
+      return e instanceof ObjectNotFoundException
+          || e instanceof IllegalAccessException
+          || e instanceof SpaceScopeRefusedException
+          || e instanceof UserToolDeniedException
+          || e instanceof UserToolRefusedException
+          || e instanceof UserToolTimeoutException;
     }
 
     private void checkAllowed(Authentication authentication) throws IllegalAccessException {
