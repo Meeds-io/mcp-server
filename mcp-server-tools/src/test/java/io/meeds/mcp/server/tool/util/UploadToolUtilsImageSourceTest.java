@@ -285,6 +285,24 @@ class UploadToolUtilsImageSourceTest {
   }
 
   /**
+   * An attachment whose file can't be read is a failure that keeps its cause,
+   * which the log prints. Mutant: the cause left out.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void anUnreadableAttachmentKeepsItsCause() throws Exception {
+    RuntimeException cause = new RuntimeException("disk error");
+    when(attachmentService.getAttachmentFileIds("activity", "12", identity)).thenReturn(List.of("5"));
+    when(fileService.getFile(5L)).thenThrow(cause);
+
+    IllegalStateException failure = assertThrows(IllegalStateException.class,
+                                                 () -> resolve(new ImageSource(null, null, "activity", "12"), 1024));
+
+    assertEquals(cause, failure.getCause());
+  }
+
+  /**
    * The deprecated overload keeps reading any attachment, unbounded and
    * whatever its type, as documents' upload_document and onlyoffice's image
    * operations do through it until they move to the new overload.

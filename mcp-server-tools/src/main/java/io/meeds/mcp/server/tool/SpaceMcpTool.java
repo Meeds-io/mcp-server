@@ -101,6 +101,8 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   private static final String     MSG_SPACE_USER_NOT_DELETER = "Space with Id '%s' can't be deleted by current user";
 
+  private static final String     MSG_SPACE_BOUND_MEMBER   = "User '%s' is a member of space '%s' through a group bound to it, and can't be removed from the space. An administrator can remove the user from that group. Removed by this call before this user: %s.";
+
   private static final String     MSG_SPACE_INVALID_NAME   = "The space name must have between 3 and 200 characters. Change 'name'.";
 
   /** What the space service says of a member it can't remove, bound through a group. */
@@ -190,7 +192,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     case INVALID_SPACE_NAME -> new ToolRefusalException(MSG_SPACE_INVALID_NAME);
     case UNKNOWN_SPACE_TEMPLATE -> new ToolRefusalException("Space template '%s' doesn't exist or is disabled. Use list_space_templates to pick another 'space_template_id'.".formatted(spaceTemplateId));
     case SPACE_PERMISSION -> new ToolRefusalException("%s. Use list_space_templates to pick another 'space_template_id'.".formatted(e.getMessage()));
-    case SUBSPACES_LIMIT_REACHED -> new ToolRefusalException("%s. Change 'parent_space_id' or 'space_template_id'.".formatted(e.getMessage()));
+    case SUBSPACES_LIMIT_REACHED -> new ToolRefusalException("%s. Change 'parent_space_id'; another 'space_template_id' helps only when the limit is the one of the template.".formatted(e.getMessage()));
     case SUBSPACES_PERMISSIONS -> new ToolRefusalException("%s. The user has to be a member of the parent space: change 'parent_space_id', or have them join a parent space first.".formatted(e.getMessage()));
     default -> throw e;
     };
@@ -215,9 +217,9 @@ public class SpaceMcpTool implements McpToolPlugin {
                                         Registration registration) {
     Space spaceToUpdate = spaceService.getSpaceById(spaceId);
     if (spaceToUpdate == null) {
-      throw new ObjectNotFoundException("Space with id '%s' doesn't exists. Use 'get_managed_spaces' (using 'query' param for searched keyword) Tool to retrieve a space which the user will be able to update.");
+      throw new ObjectNotFoundException("Space with id '%s' doesn't exists. Use 'get_managed_spaces' (using 'query' param for searched keyword) Tool to retrieve a space which the user will be able to update.".formatted(spaceId));
     } else if (!spaceService.canManageSpace(spaceToUpdate, getCurrentUserName())) {
-      throw new IllegalAccessException("Space with id '%s' isn't editable by current user.");
+      throw new IllegalAccessException("Space with id '%s' isn't editable by current user.".formatted(spaceId));
     }
     if (StringUtils.isNotBlank(name)) {
       // Checked by Social's REST endpoint, not by its space service
@@ -374,8 +376,9 @@ public class SpaceMcpTool implements McpToolPlugin {
    * @param spaceId the space
    * @param usernamesToRemove the users, possibly prefixed with "@"
    * @throws IllegalStateException when the space doesn't exist, the current
-   *           user can't manage it, or a removal would leave it without a
-   *           manager
+   *           user can't manage it, a removal would leave it without a
+   *           manager, or a user is bound to it through a group, which tells
+   *           the users already removed
    */
   public void removeUsersFromSpace(long spaceId,
                                    List<String> usernamesToRemove) {
@@ -391,6 +394,7 @@ public class SpaceMcpTool implements McpToolPlugin {
       checkKeepsAManager(space, usernames);
       // the managers may change elsewhere while the list is removed: each
       // user is checked against the space as stored right before its removal
+      List<String> removedUsernames = new ArrayList<>();
       usernames.forEach(u -> {
         Space current = spaceService.getSpaceById(spaceId);
         if (current == null) {
@@ -400,8 +404,11 @@ public class SpaceMcpTool implements McpToolPlugin {
         current.setEditor(currentUsername);
         removeMember(current,
                      u,
-                     "User '%s' is a member of space '%s' through a group bound to it, and can't be removed from the space. An administrator can remove the user from that group.".formatted(u,
-                                                                                                                                                                                              current.getDisplayName()));
+                     MSG_SPACE_BOUND_MEMBER.formatted(u,
+                                                      current.getDisplayName(),
+                                                      removedUsernames.isEmpty() ? "nobody" :
+                                                                                 String.join(", ", removedUsernames)));
+        removedUsernames.add(u);
       });
     }
   }

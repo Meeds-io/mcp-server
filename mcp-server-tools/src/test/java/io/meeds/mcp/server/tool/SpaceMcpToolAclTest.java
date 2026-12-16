@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -575,7 +576,8 @@ class SpaceMcpToolAclTest {
   /**
    * A member bound to the space through a group can't leave it nor be removed
    * from it, which is a refusal, while another failure of the space service
-   * stays a failure. Mutants: the refusal not translated; every
+   * stays a failure. The users removed before them are told. Mutants: the
+   * refusal not translated; the users removed left out; every
    * IllegalStateException told as that refusal.
    */
   @Test
@@ -587,6 +589,11 @@ class SpaceMcpToolAclTest {
     assertTrue(assertThrows(ToolRefusalException.class, () -> spaceMcpTool.leaveSpace(SPACE_ID)).getMessage().contains("group"));
     assertTrue(assertThrows(ToolRefusalException.class, () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("mary"))).getMessage()
                                                                                                                          .contains("'mary'"));
+
+    doNothing().when(spaceService).removeMember(any(Space.class), eq("paul"));
+    String refusal = assertThrows(ToolRefusalException.class,
+                                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("paul", "mary"))).getMessage();
+    assertTrue(refusal.endsWith("before this user: paul."), refusal);
 
     IllegalStateException failure = new IllegalStateException("database down");
     doThrow(failure).when(spaceService).removeMember(any(Space.class), anyString());
