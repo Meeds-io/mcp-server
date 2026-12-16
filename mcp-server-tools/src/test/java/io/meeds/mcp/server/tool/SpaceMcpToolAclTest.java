@@ -594,6 +594,26 @@ class SpaceMcpToolAclTest {
     assertSame(failure, assertThrows(IllegalStateException.class, () -> spaceMcpTool.leaveSpace(SPACE_ID)));
   }
 
+  /**
+   * A space is not renamed to a name its creation would refuse, the bounds
+   * included. Mutants: the check left out; one of its bounds moved.
+   */
+  @Test
+  void updateSpaceSettingsRefusesAnInvalidName() {
+    allowManagement();
+    when(spaceService.updateSpace(any(Space.class))).thenThrow(new IllegalStateException("stop"));
+
+    for (String name : List.of("ab", "a".repeat(201))) {
+      assertThrows(ToolRefusalException.class, () -> spaceMcpTool.updateSpaceSettings(SPACE_ID, name, null, null, null));
+    }
+    verify(spaceService, never()).updateSpace(any(Space.class));
+    for (String name : List.of("abc", "a".repeat(200))) {
+      IllegalStateException reached = assertThrows(IllegalStateException.class,
+                                                   () -> spaceMcpTool.updateSpaceSettings(SPACE_ID, name, null, null, null));
+      assertEquals("stop", reached.getMessage());
+    }
+  }
+
   private SpaceModel createSpace() throws SpaceException {
     return spaceMcpTool.createSpace(1L, "Team", null, null, null, List.of(), null);
   }

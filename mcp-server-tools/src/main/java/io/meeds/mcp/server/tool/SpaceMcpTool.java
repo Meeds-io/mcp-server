@@ -101,6 +101,8 @@ public class SpaceMcpTool implements McpToolPlugin {
 
   private static final String     MSG_SPACE_USER_NOT_DELETER = "Space with Id '%s' can't be deleted by current user";
 
+  private static final String     MSG_SPACE_INVALID_NAME   = "The space name must have between 3 and 200 characters. Change 'name'.";
+
   /** What the space service says of a member it can't remove, bound through a group. */
   private static final String     BOUND_MEMBER_CODE        = "space.cantLeaveBoundSpace";
 
@@ -185,11 +187,11 @@ public class SpaceMcpTool implements McpToolPlugin {
    */
   private ToolRefusalException toRefusal(SpaceException e, long spaceTemplateId) throws SpaceException {
     return switch (e.getCode()) {
-    case INVALID_SPACE_NAME -> new ToolRefusalException("The space name must have between 3 and 200 characters. Change 'name'.");
+    case INVALID_SPACE_NAME -> new ToolRefusalException(MSG_SPACE_INVALID_NAME);
     case UNKNOWN_SPACE_TEMPLATE -> new ToolRefusalException("Space template '%s' doesn't exist or is disabled. Use list_space_templates to pick another 'space_template_id'.".formatted(spaceTemplateId));
     case SPACE_PERMISSION -> new ToolRefusalException("%s. Use list_space_templates to pick another 'space_template_id'.".formatted(e.getMessage()));
     case SUBSPACES_LIMIT_REACHED -> new ToolRefusalException("%s. Change 'parent_space_id' or 'space_template_id'.".formatted(e.getMessage()));
-    case SUBSPACES_PERMISSIONS -> new ToolRefusalException("%s. Set 'parent_space_id' to a space the user is a member of, see get_my_spaces.".formatted(e.getMessage()));
+    case SUBSPACES_PERMISSIONS -> new ToolRefusalException("%s. The user has to be a member of the parent space: change 'parent_space_id', or have them join a parent space first.".formatted(e.getMessage()));
     default -> throw e;
     };
   }
@@ -218,6 +220,10 @@ public class SpaceMcpTool implements McpToolPlugin {
       throw new IllegalAccessException("Space with id '%s' isn't editable by current user.");
     }
     if (StringUtils.isNotBlank(name)) {
+      // Checked by Social's REST endpoint, not by its space service
+      if (name.length() < 3 || name.length() > 200) {
+        throw new ToolRefusalException(MSG_SPACE_INVALID_NAME);
+      }
       spaceToUpdate.setDisplayName(name);
     }
     if (StringUtils.isNotBlank(description)) {
