@@ -40,6 +40,7 @@ import org.exoplatform.social.core.jpa.search.ProfileSearchConnector;
 
 import io.meeds.kernel.test.AbstractSpringTest;
 import io.meeds.kernel.test.KernelExtension;
+import io.meeds.portal.security.service.SessionRevocationService;
 import io.meeds.spring.AvailableIntegration;
 
 @SpringBootTest(classes = IntegrationTestBase.Config.class, webEnvironment = SpringBootTest.WebEnvironment.MOCK)
@@ -56,6 +57,10 @@ public abstract class IntegrationTestBase extends AbstractSpringTest {
 
   @MockitoBean
   protected UserStateService        userStateService;
+
+  // Implemented in portal's web security module, out of the scanned packages
+  @MockitoBean
+  protected SessionRevocationService sessionRevocationService;
 
   @BeforeEach
   protected void beginRequest() {
