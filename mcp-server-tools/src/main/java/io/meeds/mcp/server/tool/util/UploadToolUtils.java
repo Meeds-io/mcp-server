@@ -56,6 +56,7 @@ import io.meeds.commons.http.SafeFetchPolicy;
 import io.meeds.commons.http.SafeFetchRequest;
 import io.meeds.commons.http.SafeFetchResponse;
 import io.meeds.commons.http.SafeHttpFetcher;
+import io.meeds.mcp.server.model.ToolRefusalException;
 
 /**
  * Helpers to turn an image (from a URL or base64) into a platform
@@ -466,7 +467,7 @@ public final class UploadToolUtils {
       throw new ObjectNotFoundException(UNKNOWN_UPLOAD_MESSAGE);
     }
     if (resource.getStatus() == UploadResource.UPLOADING_STATUS) {
-      throw new IllegalStateException("This upload is still being received: wait for its curl command to finish (get_upload tells its status), then retry.");
+      throw new ToolRefusalException("This upload is still being received: wait for its curl command to finish (get_upload tells its status), then retry.");
     }
     try {
       if (resource.getStatus() != UploadResource.UPLOADED_STATUS || StringUtils.isBlank(resource.getStoreLocation())) {

@@ -61,6 +61,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.upload.UploadService;
 
 import io.meeds.mcp.server.model.ActingIdentity;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
@@ -315,9 +316,9 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = spaceService.getSpaceById(spaceId);
     if (space == null) {
-      throw new IllegalStateException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
     } else if (!spaceService.canManageSpace(space, currentUsername)) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     } else if (CollectionUtils.isNotEmpty(usernamesToInvite)) {
       usernamesToInvite.forEach(u -> spaceService.addInvitedUser(space, u.startsWith("@") ? u.substring(1) : u));
     }
@@ -346,9 +347,9 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = spaceService.getSpaceById(spaceId);
     if (space == null) {
-      throw new IllegalStateException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
     } else if (!spaceService.canManageSpace(space, currentUsername)) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     } else if (CollectionUtils.isNotEmpty(usernamesToRemove)) {
       List<String> usernames = usernamesToRemove.stream().map(this::normalize).distinct().toList();
       usernames.forEach(u -> checkNotOnlyManager(space, u));
@@ -358,7 +359,7 @@ public class SpaceMcpTool implements McpToolPlugin {
       usernames.forEach(u -> {
         Space current = spaceService.getSpaceById(spaceId);
         if (current == null) {
-          throw new IllegalStateException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
+          throw new ToolRefusalException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
         }
         checkNotOnlyManager(current, u);
         current.setEditor(currentUsername);
@@ -372,11 +373,11 @@ public class SpaceMcpTool implements McpToolPlugin {
                                  SpaceRole spaceRole) {
     Space space = spaceService.getSpaceById(spaceId);
     if (space == null) {
-      throw new IllegalStateException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
     } else if (!spaceService.canManageSpace(space, getCurrentUserName())) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     } else if (!spaceService.isMember(space, username)) {
-      throw new IllegalStateException("User '%s' isn't member of the space '%s' yet. Invite it before changing its role inside the space.".formatted(username,
+      throw new ToolRefusalException("User '%s' isn't member of the space '%s' yet. Invite it before changing its role inside the space.".formatted(username,
                                                                                                                                                      spaceId));
     }
     switch (spaceRole) {
@@ -413,11 +414,11 @@ public class SpaceMcpTool implements McpToolPlugin {
                                     SpaceRole spaceRole) {
     Space space = spaceService.getSpaceById(spaceId);
     if (space == null) {
-      throw new IllegalStateException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_DOESN_T_EXIST.formatted(spaceId));
     } else if (!spaceService.canManageSpace(space, getCurrentUserName())) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     } else if (!spaceService.isMember(space, username)) {
-      throw new IllegalStateException("User '%s' isn't member of the space '%s' yet, thus it doesn't have any role inside it yet.".formatted(username,
+      throw new ToolRefusalException("User '%s' isn't member of the space '%s' yet, thus it doesn't have any role inside it yet.".formatted(username,
                                                                                                                                              spaceId));
     }
     space.setEditor(getCurrentUserName());
@@ -512,10 +513,10 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (spaceService.isMember(space, currentUsername)) {
-      throw new IllegalStateException("You are already a member of space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You are already a member of space '%s'.".formatted(space.getDisplayName()));
     }
     if (!Space.OPEN.equals(space.getRegistration())) {
-      throw new IllegalStateException("Space '%s' can't be joined directly. If it requires validation use request_to_join_space, otherwise you need an invitation.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("Space '%s' can't be joined directly. If it requires validation use request_to_join_space, otherwise you need an invitation.".formatted(space.getDisplayName()));
     }
     spaceService.addMember(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
@@ -525,16 +526,16 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (spaceService.isMember(space, currentUsername)) {
-      throw new IllegalStateException("You are already a member of space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You are already a member of space '%s'.".formatted(space.getDisplayName()));
     } else if (spaceService.isPendingUser(space, currentUsername)) {
-      throw new IllegalStateException("You already have a pending join request for space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You already have a pending join request for space '%s'.".formatted(space.getDisplayName()));
     }
     if (Space.OPEN.equals(space.getRegistration())) {
       spaceService.addMember(space, currentUsername);
     } else if (Space.VALIDATION.equals(space.getRegistration())) {
       spaceService.addPendingUser(space, currentUsername);
     } else {
-      throw new IllegalStateException("Space '%s' is invitation-only; you can't request to join it.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("Space '%s' is invitation-only; you can't request to join it.".formatted(space.getDisplayName()));
     }
     return toSpaceModel(spaceService, space, currentUsername);
   }
@@ -543,7 +544,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.isPendingUser(space, currentUsername)) {
-      throw new IllegalStateException("You have no pending join request for space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You have no pending join request for space '%s'.".formatted(space.getDisplayName()));
     }
     spaceService.removePendingUser(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
@@ -553,10 +554,10 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.isMember(space, currentUsername)) {
-      throw new IllegalStateException("You are not a member of space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You are not a member of space '%s'.".formatted(space.getDisplayName()));
     }
     if (spaceService.isManager(space, currentUsername) && space.getManagers().length <= 1) {
-      throw new IllegalStateException("You are the only manager of space '%s'. Promote another member to manager before leaving.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You are the only manager of space '%s'. Promote another member to manager before leaving.".formatted(space.getDisplayName()));
     }
     spaceService.removeMember(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
@@ -566,7 +567,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.isInvitedUser(space, currentUsername)) {
-      throw new IllegalStateException("You have no invitation to space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You have no invitation to space '%s'.".formatted(space.getDisplayName()));
     }
     spaceService.addMember(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
@@ -576,7 +577,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.isInvitedUser(space, currentUsername)) {
-      throw new IllegalStateException("You have no invitation to space '%s'.".formatted(space.getDisplayName()));
+      throw new ToolRefusalException("You have no invitation to space '%s'.".formatted(space.getDisplayName()));
     }
     spaceService.removeInvitedUser(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
@@ -588,7 +589,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.canManageSpace(space, currentUsername)) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     }
     String[] pendingUsers = space.getPendingUsers();
     if (ArrayUtils.isEmpty(pendingUsers)) {
@@ -606,7 +607,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     Space space = manageableSpace(spaceId);
     String target = normalize(username);
     if (!spaceService.isPendingUser(space, target)) {
-      throw new IllegalStateException("User '%s' has no pending join request for space '%s'.".formatted(username, space.getDisplayName()));
+      throw new ToolRefusalException("User '%s' has no pending join request for space '%s'.".formatted(username, space.getDisplayName()));
     }
     spaceService.addMember(space, target);
   }
@@ -615,7 +616,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     Space space = manageableSpace(spaceId);
     String target = normalize(username);
     if (!spaceService.isPendingUser(space, target)) {
-      throw new IllegalStateException("User '%s' has no pending join request for space '%s'.".formatted(username, space.getDisplayName()));
+      throw new ToolRefusalException("User '%s' has no pending join request for space '%s'.".formatted(username, space.getDisplayName()));
     }
     spaceService.removePendingUser(space, target);
   }
@@ -720,7 +721,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.canDeleteSpace(space, currentUsername)) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_DELETER.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_DELETER.formatted(spaceId));
     }
     space.setEditor(currentUsername);
     spaceService.deleteSpace(space);
@@ -746,7 +747,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     SpaceTemplate parentTemplate = spaceTemplateService.getSpaceTemplate(parentSpace.getTemplateId());
     List<String> allowedSubspaceTemplates = parentTemplate == null ? null : parentTemplate.getAllowedSubspaceTemplates();
     if (allowedSubspaceTemplates == null || allowedSubspaceTemplates.isEmpty()) {
-      throw new IllegalStateException("Space '%s' doesn't allow sub-spaces: its template (id %s) declares no allowed sub-space templates.".formatted(parentSpace.getDisplayName(),
+      throw new ToolRefusalException("Space '%s' doesn't allow sub-spaces: its template (id %s) declares no allowed sub-space templates.".formatted(parentSpace.getDisplayName(),
                                                                                                                                                     parentSpace.getTemplateId()));
     }
     // rules are formatted as "<childTemplateId>:<maxLimit>"
@@ -768,7 +769,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     String currentUsername = getCurrentUserName();
     Space space = requireSpace(spaceId);
     if (!spaceService.canManageSpace(space, currentUsername)) {
-      throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
+      throw new ToolRefusalException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     }
     return space;
   }
@@ -785,7 +786,7 @@ public class SpaceMcpTool implements McpToolPlugin {
   private void checkKeepsAManager(Space space, List<String> usernames) {
     String[] managers = space.getManagers();
     if (managers != null && managers.length > 0 && usernames.containsAll(Arrays.asList(managers))) {
-      throw new IllegalStateException(MSG_SPACE_ALL_MANAGERS.formatted(space.getDisplayName()));
+      throw new ToolRefusalException(MSG_SPACE_ALL_MANAGERS.formatted(space.getDisplayName()));
     }
   }
 
@@ -799,7 +800,7 @@ public class SpaceMcpTool implements McpToolPlugin {
    */
   private void checkNotOnlyManager(Space space, String username) {
     if (spaceService.isOnlyManager(space, username)) {
-      throw new IllegalStateException(MSG_SPACE_ONLY_MANAGER.formatted(username, space.getDisplayName()));
+      throw new ToolRefusalException(MSG_SPACE_ONLY_MANAGER.formatted(username, space.getDisplayName()));
     }
   }
 

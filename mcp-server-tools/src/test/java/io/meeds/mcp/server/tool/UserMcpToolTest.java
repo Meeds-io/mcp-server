@@ -46,6 +46,7 @@ import org.exoplatform.social.core.relationship.model.Relationship;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
 import io.meeds.mcp.server.tool.model.ProfileFieldVisibilityModel;
@@ -148,7 +149,7 @@ class UserMcpToolTest extends IntegrationTestBase {
   @Test
   void acceptWithoutPendingRequestFails() {
     identityManager.getOrCreateUserIdentity("james");
-    assertThrows(IllegalStateException.class, () -> userMcpTool.acceptConnectionRequest("james"));
+    assertThrows(ToolRefusalException.class, () -> userMcpTool.acceptConnectionRequest("james"));
   }
 
   @Test
@@ -157,7 +158,7 @@ class UserMcpToolTest extends IntegrationTestBase {
     Identity root = identityManager.getOrCreateUserIdentity("root");
     userMcpTool.sendConnectionRequest("root");
     try {
-      assertThrows(IllegalStateException.class, () -> userMcpTool.acceptConnectionRequest("root"));
+      assertThrows(ToolRefusalException.class, () -> userMcpTool.acceptConnectionRequest("root"));
 
       assertEquals(Relationship.Type.PENDING, relationshipManager.getStatus(john, root));
     } finally {
@@ -171,7 +172,7 @@ class UserMcpToolTest extends IntegrationTestBase {
     Identity root = identityManager.getOrCreateUserIdentity("root");
     userMcpTool.sendConnectionRequest("root");
     try {
-      assertThrows(IllegalStateException.class, () -> userMcpTool.refuseConnectionRequest("root"));
+      assertThrows(ToolRefusalException.class, () -> userMcpTool.refuseConnectionRequest("root"));
 
       assertEquals(Relationship.Type.PENDING, relationshipManager.getStatus(john, root));
     } finally {

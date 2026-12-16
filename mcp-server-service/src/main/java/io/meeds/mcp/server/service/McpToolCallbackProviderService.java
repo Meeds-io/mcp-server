@@ -77,6 +77,7 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.SpaceScopeRefusedException;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
@@ -211,7 +212,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                              "Error calling Tool '%s'. Please check the allowed Tool input types. The original input was: %s.";
 
     private static final String          LLM_FAILURE_EXPLANATION          =
-                                                             "Error calling Tool '%s'. It failed while it was running. The original input was: %s.";
+                                                             "Error calling Tool '%s'. The call failed. The original input was: %s.";
 
     private static final String          LLM_ALWAYS_ASK_EXPLANATION       =
                                                              "Tool '%s' requires the user's approval every time, and this caller can't ask for it. As LLM, tell the user that this tool can't be executed from here.";
@@ -415,8 +416,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           throw (Exception) cause;
         } else {
           // Spring AI wraps the Jackson exception of an argument it can't
-          // convert, but not the one of a result it can't write. The 'ai' addon
-          // recognizes both texts by their start, "Error calling Tool '"
+          // convert, but not the one of a result it can't write. A tool that
+          // throws a Jackson exception itself can't be told from the former.
+          // The 'ai' addon recognizes both texts by their start, "Error calling
+          // Tool '"
           boolean invalidArgument = e instanceof ToolExecutionException && cause instanceof JacksonException;
           String explanation = invalidArgument ? LLM_ERROR_EXPLANATION : LLM_FAILURE_EXPLANATION;
           throw new IllegalStateException(explanation.formatted(toolMethod.getName(), redactBase64ForPublication(toolInput)), e);
@@ -432,7 +435,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * the caller, logged at DEBUG. An invalid argument is one
      * WARN line without its stack trace, kept visible since a storage engine
      * throws the same exception type on a real failure. Anything else is an
-     * ERROR with its cause.
+     * ERROR with its cause. Spring AI logs its own WARN before it, for an
+     * argument it can't convert.
      *
      * @param toolInput the call input
      * @param e         what ended the call
@@ -459,6 +463,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private boolean isRefusal(Exception e) {
       return e instanceof ObjectNotFoundException
           || e instanceof IllegalAccessException
+          || e instanceof ToolRefusalException
           || e instanceof SpaceScopeRefusedException
           || e instanceof UserToolDeniedException
           || e instanceof UserToolRefusedException
@@ -625,7 +630,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       } else if (StringUtils.isBlank(grantRequest.conversationId())) {
         // The approval card lives in the chat conversation: without one,
         // nobody could ever answer and the request would only time out
-        throw new IllegalStateException(LLM_NO_CONVERSATION_EXPLANATION.formatted(toolMethod.getName()));
+        throw new ToolRefusalException(LLM_NO_CONVERSATION_EXPLANATION.formatted(toolMethod.getName()));
       }
       boolean grantable = !alwaysAsk
                           && mcpToolGrantService != null

@@ -231,9 +231,20 @@ class McpToolCallbackProviderServiceTest {
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
   }
 
+  /**
+   * No conversation to ask in is a refusal, logged at DEBUG only and still
+   * traced as an error. Mutant: logged at ERROR.
+   */
   @Test
   void call_approvalGatedTool_failsFastWithoutConversation() {// NOSONAR
-    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+    ListAppender<ILoggingEvent> logged = captureLogs();
+    IllegalStateException e;
+    try {
+      e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
+    assertEquals(List.of(Level.DEBUG), levels(logged));
 
     assertTrue(e.getMessage().contains(TOOL_METHOD), e.getMessage());
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());

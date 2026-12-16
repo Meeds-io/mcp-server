@@ -77,6 +77,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.social.core.utils.MentionUtils;
 
 import io.meeds.mcp.server.model.ActingIdentity;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.ActivityCollectionModel;
 import io.meeds.mcp.server.tool.model.ActivityCommentModel;
@@ -1322,7 +1323,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (!activityManager.isActivityEditable(commentActivity, authenticatedUserIdentity)) {
       throw new IllegalAccessException("Comment with id '%s' can't be edited by current user".formatted(activityCommentId));
     } else if (StringUtils.isBlank(commentActivity.getParentId())) {
-      throw new IllegalStateException("Activity %s isn't a comment".formatted(activityCommentId));
+      throw new ToolRefusalException("Activity %s isn't a comment".formatted(activityCommentId));
     }
     if (commentActivity.getTemplateParams() == null) {
       commentActivity.setTemplateParams(new HashMap<>());

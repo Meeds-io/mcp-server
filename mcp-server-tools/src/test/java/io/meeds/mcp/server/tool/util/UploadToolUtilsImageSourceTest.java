@@ -47,6 +47,7 @@ import org.exoplatform.social.attachment.AttachmentService;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.util.UploadToolUtils.FetchedContent;
 import io.meeds.mcp.server.tool.util.UploadToolUtils.ImageSource;
 
@@ -187,7 +188,7 @@ class UploadToolUtilsImageSourceTest {
     UploadResource resource = new UploadResource(UPLOAD_ID, "dot.png");
     resource.setStatus(UploadResource.UPLOADING_STATUS);
     when(receiving.getUploadResource(UPLOAD_ID, USERNAME)).thenReturn(resource);
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> UploadToolUtils.resolveImage(attachmentService,
                                                     fileService,
                                                     receiving,
