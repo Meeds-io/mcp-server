@@ -64,6 +64,7 @@ import org.exoplatform.social.core.profileproperty.model.ProfilePropertySetting;
 import org.exoplatform.social.core.relationship.model.Relationship;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.ExperienceModel;
 import io.meeds.mcp.server.tool.model.OnlineStatusModel;
@@ -159,7 +160,7 @@ public class UserMcpTool implements McpToolPlugin {
     if (userAcl.getUserIdentity(username).isMemberOf("/platform/users")) {
       return identityManager.getIdentitiesCount(OrganizationIdentityProvider.NAME);
     } else {
-      throw new IllegalStateException("Guest users can't access this information");
+      throw new ToolRefusalException("Guest users can't access this information");
     }
   }
 
@@ -275,7 +276,7 @@ public class UserMcpTool implements McpToolPlugin {
       }
       identityManager.updateProfile(profile, username, true);
     } catch (IOException e) {
-      throw new IllegalStateException("Could not update the profile image: " + e.getMessage());
+      throw new IllegalStateException("Could not update the profile image: " + e.getMessage(), e);
     }
     return getMyUserInformation();
   }
@@ -340,9 +341,9 @@ public class UserMcpTool implements McpToolPlugin {
     }
     Relationship.Type status = relationshipManager.getStatus(currentIdentity, target);
     if (status == Relationship.Type.CONFIRMED) {
-      throw new IllegalStateException("You are already connected with '%s'.".formatted(username));
+      throw new ToolRefusalException("You are already connected with '%s'.".formatted(username));
     } else if (status == Relationship.Type.PENDING) {
-      throw new IllegalStateException("A connection request with '%s' is already pending.".formatted(username));
+      throw new ToolRefusalException("A connection request with '%s' is already pending.".formatted(username));
     }
     relationshipManager.inviteToConnect(currentIdentity, target);
   }
@@ -359,7 +360,7 @@ public class UserMcpTool implements McpToolPlugin {
     Identity currentIdentity = me();
     Relationship relationship = relationshipManager.get(sender, currentIdentity);
     if (relationship == null || relationship.getStatus() != Relationship.Type.PENDING || !isReceiver(relationship, currentIdentity)) {
-      throw new IllegalStateException("There is no pending connection request from '%s'. Use list_connection_requests to see incoming requests.".formatted(username));
+      throw new ToolRefusalException("There is no pending connection request from '%s'. Use list_connection_requests to see incoming requests.".formatted(username));
     }
     relationshipManager.confirm(currentIdentity, sender);
   }
@@ -376,7 +377,7 @@ public class UserMcpTool implements McpToolPlugin {
     Identity currentIdentity = me();
     Relationship relationship = relationshipManager.get(sender, currentIdentity);
     if (relationship == null || relationship.getStatus() != Relationship.Type.PENDING || !isReceiver(relationship, currentIdentity)) {
-      throw new IllegalStateException("There is no pending connection request from '%s'.".formatted(username));
+      throw new ToolRefusalException("There is no pending connection request from '%s'.".formatted(username));
     }
     relationshipManager.deny(currentIdentity, sender);
   }
@@ -386,7 +387,7 @@ public class UserMcpTool implements McpToolPlugin {
     Identity other = requireIdentity(username);
     Relationship relationship = relationshipManager.get(me(), other);
     if (relationship == null) {
-      throw new IllegalStateException("You have no relationship with '%s' to remove.".formatted(username));
+      throw new ToolRefusalException("You have no relationship with '%s' to remove.".formatted(username));
     }
     relationshipManager.delete(relationship);
   }

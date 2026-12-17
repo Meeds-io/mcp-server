@@ -35,6 +35,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,7 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.SpaceScopeRefusedException;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
@@ -91,6 +93,7 @@ import io.modelcontextprotocol.server.McpSyncServer;
 import lombok.AllArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.JacksonException;
 
 @AllArgsConstructor
 @Slf4j
@@ -209,6 +212,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private static final String          LLM_ERROR_EXPLANATION            =
                                                              "Error calling Tool '%s'. Please check the allowed Tool input types. The original input was: %s.";
 
+    private static final String          LLM_FAILURE_EXPLANATION          =
+                                                             "Error calling Tool '%s'. The call failed. The original input was: %s.";
+
     private static final String          LLM_ALWAYS_ASK_EXPLANATION       =
                                                              "Tool '%s' requires the user's approval every time, and this caller can't ask for it. As LLM, tell the user that this tool can't be executed from here.";
 
@@ -268,17 +274,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         String username = getCurrentUserName();
         Identity userIdentity = userAcl.getUserIdentity(username);
         return call(toolInput, toolContext, userIdentity);
-      } catch (SpaceScopeRefusedException e) {
-        // a call outside the run's space is an expected refusal, not an incident
-        throw e;
-      } catch (UserToolDeniedException | UserToolTimeoutException e) {
-        // the user's own answer, or no answer, to an approval card: not an incident
-        if (log.isDebugEnabled()) {
-          log.debug("Tool call not run, with input '{}'", redactBase64ForPublication(toolInput), e);
-        }
-        throw e;
       } catch (Exception e) {
-        log.warn("Error while call Tool with input '{}'", redactBase64ForPublication(toolInput), e);
+        logFailure(toolInput, e);
         throw e;
       }
     }
@@ -409,28 +406,75 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // (e.g. "provide exactly one image source", "The image URL returned HTTP
         // 429.") reaches the LLM instead of the generic explanation below.
         Throwable cause = e instanceof ToolExecutionException && e.getCause() != null ? e.getCause() : e;
+        if (cause instanceof UndeclaredThrowableException undeclared && undeclared.getUndeclaredThrowable() != null) {
+          // A tool of another addon is called through a proxy, which wraps a
+          // checked exception the method throws without declaring it
+          cause = undeclared.getUndeclaredThrowable();
+        }
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_ERROR)
                                                                   .toolOutput("Error: %s".formatted(cause.getMessage()))
                                                                   .completed(true)
                                                                   .build());
-        log.error("Error calling Tool '{}#{}' with input: {}",
-                  toolObject.getClass().getName(),
-                  toolMethod.getName(),
-                  redactBase64ForPublication(toolInput),
-                  cause);
         if (cause instanceof IllegalArgumentException
             || cause instanceof IllegalStateException
             || cause instanceof ObjectNotFoundException
             || cause instanceof IllegalAccessException) {
           throw (Exception) cause;
         } else {
-          throw new IllegalStateException(LLM_ERROR_EXPLANATION.formatted(toolMethod.getName(),
-                                                                          redactBase64ForPublication(toolInput)),
-                                          e);
+          // Spring AI wraps the Jackson exception of an argument it can't
+          // convert, but not the one of a result it can't write. A tool that
+          // throws a Jackson exception itself can't be told from the former.
+          // The 'ai' addon recognizes both texts by their start, "Error calling
+          // Tool '"
+          String publishedInput = redactBase64ForPublication(toolInput);
+          if (e instanceof ToolExecutionException && cause instanceof JacksonException) {
+            throw new IllegalArgumentException(LLM_ERROR_EXPLANATION.formatted(toolMethod.getName(), publishedInput), e);
+          } else {
+            throw new IllegalStateException(LLM_FAILURE_EXPLANATION.formatted(toolMethod.getName(), publishedInput), e);
+          }
         }
       } finally {
         ConversationState.setCurrent(null);
       }
+    }
+
+    /**
+     * Logs a call that ended with an exception, once, whether it was refused,
+     * failed in the tool or failed around it. A refusal is a normal answer to
+     * the caller, logged at DEBUG. An invalid argument is a WARN with its
+     * cause, since a storage engine throws the same exception type on a real
+     * failure. Anything else is an ERROR with its cause. Spring AI logs its own
+     * WARN before ours, for an argument it can't convert.
+     *
+     * @param toolInput the call input
+     * @param e         what ended the call
+     */
+    private void logFailure(String toolInput, Exception e) {
+      String toolClass = toolObject.getClass().getName();
+      String toolName = toolMethod.getName();
+      if (isRefusal(e)) {
+        if (log.isDebugEnabled()) {
+          log.debug("Tool '{}#{}' call refused, with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
+        }
+      } else if (e instanceof IllegalArgumentException) {
+        log.warn("Tool '{}#{}' call has an invalid argument, with input: {}",
+                 toolClass,
+                 toolName,
+                 redactBase64ForPublication(toolInput),
+                 e);
+      } else {
+        log.error("Error calling Tool '{}#{}' with input: {}", toolClass, toolName, redactBase64ForPublication(toolInput), e);
+      }
+    }
+
+    private boolean isRefusal(Exception e) {
+      return e instanceof ObjectNotFoundException
+          || e instanceof IllegalAccessException
+          || e instanceof ToolRefusalException
+          || e instanceof SpaceScopeRefusedException
+          || e instanceof UserToolDeniedException
+          || e instanceof UserToolRefusedException
+          || e instanceof UserToolTimeoutException;
     }
 
     private void checkAllowed(Authentication authentication) throws IllegalAccessException {
@@ -593,7 +637,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       } else if (StringUtils.isBlank(grantRequest.conversationId())) {
         // The approval card lives in the chat conversation: without one,
         // nobody could ever answer and the request would only time out
-        throw new IllegalStateException(LLM_NO_CONVERSATION_EXPLANATION.formatted(toolMethod.getName()));
+        throw new ToolRefusalException(LLM_NO_CONVERSATION_EXPLANATION.formatted(toolMethod.getName()));
       }
       boolean grantable = !alwaysAsk
                           && mcpToolGrantService != null

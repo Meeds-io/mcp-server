@@ -35,6 +35,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
@@ -141,25 +142,25 @@ class SpaceMcpToolTest extends IntegrationTestBase {
 
   @Test
   void inviteUsersToSpaceWhenSpaceDoesNotExist() {
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.inviteUsersToSpace(-1L, List.of(USERNAME)));
   }
 
   @Test
   void removeUsersFromSpaceWhenSpaceDoesNotExist() {
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUsersFromSpace(-1L, List.of(USERNAME)));
   }
 
   @Test
   void setUserRoleInSpaceWhenSpaceDoesNotExist() {
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.setUserRoleInSpace(-1L, USERNAME, SpaceRole.MANAGER));
   }
 
   @Test
   void removeUserRoleInSpaceWhenSpaceDoesNotExist() {
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUserRoleInSpace(-1L, USERNAME, SpaceRole.MANAGER));
   }
 
@@ -185,14 +186,14 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void joinSpaceWhenAlreadyMemberFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.joinSpace(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.joinSpace(space.getSpaceId()));
   }
 
   @Test
   void leaveSpaceAsOnlyManagerFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.leaveSpace(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.leaveSpace(space.getSpaceId()));
   }
 
   @Test
@@ -216,12 +217,28 @@ class SpaceMcpToolTest extends IntegrationTestBase {
                                                 999999L));
   }
 
+  /**
+   * The space service's own check of the name reaches the model as a refusal.
+   */
+  @Test
+  void createSpaceWithATooShortNameIsRefused() {
+    ToolRefusalException refusal = assertThrows(ToolRefusalException.class,
+                                                () -> spaceMcpTool.createSpace(resolveTemplateId(),
+                                                                               "ab",
+                                                                               null,
+                                                                               Visibility.LISTED,
+                                                                               Registration.OPEN,
+                                                                               List.of(),
+                                                                               null));
+    assertTrue(refusal.getMessage().contains("between 3 and 200 characters"), refusal.getMessage());
+  }
+
   @Test
   void createSubSpaceUnderTemplateThatDisallowsSubspacesFails() throws Exception {
     SpaceModel parent = createTestSpace();
 
     // the test template declares no allowed sub-space templates -> must be rejected
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.createSpace(resolveTemplateId(),
                                                 "child-" + UUID.randomUUID(),
                                                 "child",
@@ -246,28 +263,28 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void requestToJoinSpaceWhenAlreadyMemberFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.requestToJoinSpace(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.requestToJoinSpace(space.getSpaceId()));
   }
 
   @Test
   void cancelJoinRequestWithoutPendingRequestFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.cancelJoinRequest(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.cancelJoinRequest(space.getSpaceId()));
   }
 
   @Test
   void acceptSpaceInvitationWithoutInvitationFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.acceptSpaceInvitation(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.acceptSpaceInvitation(space.getSpaceId()));
   }
 
   @Test
   void declineSpaceInvitationWithoutInvitationFails() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.declineSpaceInvitation(space.getSpaceId()));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.declineSpaceInvitation(space.getSpaceId()));
   }
 
   // --- manager-side join requests ------------------------------------------
@@ -305,7 +322,7 @@ class SpaceMcpToolTest extends IntegrationTestBase {
     SpaceModel space = createTestSpace();
     identityManager.getOrCreateUserIdentity("james");
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.acceptSpaceJoinRequest(space.getSpaceId(), "james"));
   }
 

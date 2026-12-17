@@ -37,6 +37,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.Visibility;
 import io.meeds.mcp.server.tool.model.ActivityCommentModel;
@@ -136,6 +137,19 @@ class ActivityMcpToolCommentEditAclTest extends IntegrationTestBase {
 
     assertEquals(comment.id(), updated.id());
     assertEquals("<p>Second version</p>", storedTitle(comment.id()));
+  }
+
+  /**
+   * A post is no comment: its author can't change it through the comment tool.
+   * Mutant: the refusal thrown as a failure.
+   *
+   * @throws Exception when the fixture can't be built
+   */
+  @Test
+  void aPostIsNotEditedAsAComment() throws Exception {
+    ActivityModel activity = activityMcpTool.createActivity(createSpaceWithMember().getSpaceId(), "A post", null);
+
+    assertThrows(ToolRefusalException.class, () -> activityMcpTool.updateComment(activity.id(), "Rewritten"));
   }
 
   /**
