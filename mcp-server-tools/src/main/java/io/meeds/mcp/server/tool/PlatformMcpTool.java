@@ -30,6 +30,7 @@ import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvide
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.PlatformInfoModel;
 
@@ -60,7 +61,7 @@ public class PlatformMcpTool implements McpToolPlugin {
   public PlatformInfoModel getPlatformInfo() {
     org.exoplatform.services.security.Identity userIdentity = userAcl.getUserIdentity(getCurrentUserName());
     if (userIdentity == null || !userIdentity.isMemberOf("/platform/users")) {
-      throw new IllegalStateException("Guest users can't access platform information.");
+      throw new ToolRefusalException("Guest users can't access platform information.");
     }
     long usersCount = identityManager.getIdentitiesCount(OrganizationIdentityProvider.NAME);
     return new PlatformInfoModel(brandingService.getCompanyName(),

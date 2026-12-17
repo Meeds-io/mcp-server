@@ -19,11 +19,16 @@
 package io.meeds.mcp.server.tool;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.model.PlatformInfoModel;
 import io.meeds.mcp.server.tool.test.IntegrationTestBase;
 
@@ -39,6 +44,17 @@ class PlatformMcpToolTest extends IntegrationTestBase {
     assertNotNull(info);
     assertTrue(info.usersCount() > 0);
     assertTrue(info.spacesCount() >= 0);
+  }
+
+  /**
+   * A guest is refused the platform information. Mutant: the refusal thrown as
+   * a failure.
+   */
+  @Test
+  void getPlatformInfoRefusesAGuest() {
+    ConversationState.setCurrent(new ConversationState(new Identity("unknown-guest")));
+
+    assertThrows(ToolRefusalException.class, () -> platformMcpTool.getPlatformInfo());
   }
 
 }

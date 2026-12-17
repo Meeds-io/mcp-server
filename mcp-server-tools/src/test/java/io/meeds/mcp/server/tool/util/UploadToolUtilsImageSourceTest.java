@@ -47,6 +47,7 @@ import org.exoplatform.social.attachment.AttachmentService;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.util.UploadToolUtils.FetchedContent;
 import io.meeds.mcp.server.tool.util.UploadToolUtils.ImageSource;
 
@@ -187,7 +188,7 @@ class UploadToolUtilsImageSourceTest {
     UploadResource resource = new UploadResource(UPLOAD_ID, "dot.png");
     resource.setStatus(UploadResource.UPLOADING_STATUS);
     when(receiving.getUploadResource(UPLOAD_ID, USERNAME)).thenReturn(resource);
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> UploadToolUtils.resolveImage(attachmentService,
                                                     fileService,
                                                     receiving,
@@ -281,6 +282,24 @@ class UploadToolUtilsImageSourceTest {
     assertEquals("image/png", image.mimeType());
     assertEquals("stored.png", image.fileName());
     verify(attachmentService, org.mockito.Mockito.atLeastOnce()).getAttachmentFileIds("activity", "12", identity);
+  }
+
+  /**
+   * An attachment whose file can't be read is a failure that keeps its cause,
+   * which the log prints. Mutant: the cause left out.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void anUnreadableAttachmentKeepsItsCause() throws Exception {
+    RuntimeException cause = new RuntimeException("disk error");
+    when(attachmentService.getAttachmentFileIds("activity", "12", identity)).thenReturn(List.of("5"));
+    when(fileService.getFile(5L)).thenThrow(cause);
+
+    IllegalStateException failure = assertThrows(IllegalStateException.class,
+                                                 () -> resolve(new ImageSource(null, null, "activity", "12"), 1024));
+
+    assertEquals(cause, failure.getCause());
   }
 
   /**

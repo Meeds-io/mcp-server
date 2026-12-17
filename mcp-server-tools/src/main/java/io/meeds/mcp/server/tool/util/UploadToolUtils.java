@@ -56,6 +56,7 @@ import io.meeds.commons.http.SafeFetchPolicy;
 import io.meeds.commons.http.SafeFetchRequest;
 import io.meeds.commons.http.SafeFetchResponse;
 import io.meeds.commons.http.SafeHttpFetcher;
+import io.meeds.mcp.server.model.ToolRefusalException;
 
 /**
  * Helpers to turn an image (from a URL or base64) into a platform
@@ -420,7 +421,7 @@ public final class UploadToolUtils {
     try {
       file = fileService.getFile(Long.parseLong(fileIds.get(0)));
     } catch (Exception e) {
-      throw new IllegalStateException("Could not read the referenced attachment file: " + e.getMessage());
+      throw new IllegalStateException("Could not read the referenced attachment file: " + e.getMessage(), e);
     }
     FileInfo fileInfo = file == null ? null : file.getFileInfo();
     if (fileInfo != null && fileInfo.getSize() > maxBytes) {
@@ -430,7 +431,7 @@ public final class UploadToolUtils {
     try {
       bytes = file == null ? null : file.getAsByte();
     } catch (Exception e) {
-      throw new IllegalStateException("Could not read the referenced attachment file: " + e.getMessage());
+      throw new IllegalStateException("Could not read the referenced attachment file: " + e.getMessage(), e);
     }
     if (bytes == null || bytes.length == 0) {
       throw new ObjectNotFoundException("The referenced attachment file is empty or could not be read.");
@@ -466,7 +467,7 @@ public final class UploadToolUtils {
       throw new ObjectNotFoundException(UNKNOWN_UPLOAD_MESSAGE);
     }
     if (resource.getStatus() == UploadResource.UPLOADING_STATUS) {
-      throw new IllegalStateException("This upload is still being received: wait for its curl command to finish (get_upload tells its status), then retry.");
+      throw new ToolRefusalException("This upload is still being received: wait for its curl command to finish (get_upload tells its status), then retry.");
     }
     try {
       if (resource.getStatus() != UploadResource.UPLOADED_STATUS || StringUtils.isBlank(resource.getStoreLocation())) {
@@ -485,7 +486,7 @@ public final class UploadToolUtils {
                                                                      : resource.getFileName();
       return new FetchedContent(bytes, mimeType, fileName);
     } catch (IOException e) {
-      throw new IllegalStateException("Could not read the uploaded file: " + e.getMessage());
+      throw new IllegalStateException("Could not read the uploaded file: " + e.getMessage(), e);
     } finally {
       uploadService.removeUploadResource(uploadId, username);
     }
@@ -672,7 +673,7 @@ public final class UploadToolUtils {
         output.write(bytes);
       }
     } catch (IOException e) {
-      throw new IllegalStateException("Could not stage the image for upload: " + e.getMessage());
+      throw new IllegalStateException("Could not stage the image for upload: " + e.getMessage(), e);
     }
     UploadResource resource = new UploadResource(uploadId);
     resource.setFileName(StringUtils.isBlank(fileName) ? uploadId : fileName);

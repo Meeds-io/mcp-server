@@ -78,6 +78,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.social.core.utils.MentionUtils;
 
 import io.meeds.mcp.server.model.ActingIdentity;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.ActivityCollectionModel;
 import io.meeds.mcp.server.tool.model.ActivityCommentModel;
@@ -578,7 +579,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } catch (RuntimeException e) {
       deleteActivityQuietly(String.valueOf(model.id()));
       throw new IllegalStateException("The image could not be attached, so the post was not created: " + e.getMessage()
-          + ". Nothing was posted; retry create_activity_with_image.");
+          + ". Nothing was posted; retry create_activity_with_image.", e);
     }
     return toActivityModel(String.valueOf(model.id()));
   }
@@ -687,7 +688,7 @@ public class ActivityMcpTool implements McpToolPlugin {
       }
       attachmentService.saveAttachment(detail, objectType, objectId, null, userIdentityId);
     } catch (IOException | ObjectAlreadyExistsException | ObjectNotFoundException e) {
-      throw new IllegalStateException("Could not attach the image: " + e.getMessage());
+      throw new IllegalStateException("Could not attach the image: " + e.getMessage(), e);
     } finally {
       UploadToolUtils.release(uploadService, uploadId);
     }
@@ -1172,7 +1173,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } catch (RuntimeException e) {
       deleteActivityQuietly(commentActivityId);
       throw new IllegalStateException("The image could not be attached, so the comment was not created: " + e.getMessage()
-          + ". Nothing was posted; retry create_activity_comment_with_image.");
+          + ". Nothing was posted; retry create_activity_comment_with_image.", e);
     }
     return toActivityCommentModel(commentActivityId);
   }
@@ -1341,7 +1342,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (!activityManager.isActivityEditable(commentActivity, authenticatedUserIdentity)) {
       throw new IllegalAccessException("Comment with id '%s' can't be edited by current user".formatted(activityCommentId));
     } else if (StringUtils.isBlank(commentActivity.getParentId())) {
-      throw new IllegalStateException("Activity %s isn't a comment".formatted(activityCommentId));
+      throw new ToolRefusalException("Activity %s isn't a comment".formatted(activityCommentId));
     }
     if (commentActivity.getTemplateParams() == null) {
       commentActivity.setTemplateParams(new HashMap<>());
