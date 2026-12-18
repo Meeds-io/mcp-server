@@ -148,6 +148,7 @@ class SpaceMcpToolAclTest {
       org.exoplatform.social.core.identity.model.Identity identity =
                                                                     new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
                                                                                                                             username);
+      identity.setId(String.valueOf(Math.abs(username.hashCode())));
       identity.setEnable(true);
       identity.setProfile(new Profile(identity));
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
@@ -209,6 +210,7 @@ class SpaceMcpToolAclTest {
     org.exoplatform.social.core.identity.model.Identity last =
                                                               new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
                                                                                                                       "user1050");
+    last.setId("1050");
     last.setEnable(true);
     last.setProfile(new Profile(last));
     when(identityManager.getOrCreateUserIdentity("user1050")).thenReturn(last);
@@ -271,6 +273,7 @@ class SpaceMcpToolAclTest {
     org.exoplatform.social.core.identity.model.Identity reached =
                                                                  new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
                                                                                                                          "user1050");
+    reached.setId("1050");
     reached.setEnable(true);
     reached.setProfile(new Profile(reached));
     when(identityManager.getOrCreateUserIdentity("user1050")).thenReturn(reached);
@@ -803,6 +806,7 @@ class SpaceMcpToolAclTest {
       org.exoplatform.social.core.identity.model.Identity identity =
                                                                     new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
                                                                                                                             username);
+      identity.setId(String.valueOf(Math.abs(username.hashCode())));
       identity.setEnable(true);
       identity.setProfile(new Profile(identity));
       when(identityManager.getOrCreateUserIdentity(username)).thenReturn(identity);
