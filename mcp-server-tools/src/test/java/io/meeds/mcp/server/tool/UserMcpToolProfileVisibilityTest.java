@@ -129,7 +129,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void hiddenFieldIsNotReturnedToAnotherUser() {
+  void hiddenFieldIsNotReturnedToAnotherUser() throws IllegalAccessException {
     ProfilePropertySetting city = visibleHiddenableSetting(Profile.CITY);
     visibleHiddenableSetting(Profile.COMPANY);
     hide(city);
@@ -142,7 +142,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void everyFieldTheOwnerHidIsLeftOut() {
+  void everyFieldTheOwnerHidIsLeftOut() throws IllegalAccessException {
     List<String> fields = List.of(Profile.CITY,
                                   Profile.COMPANY,
                                   Profile.COUNTRY,
@@ -171,7 +171,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void experiencesAreNotReturnedToAnotherUserWhenTheirOwnerHidThem() {
+  void experiencesAreNotReturnedToAnotherUserWhenTheirOwnerHidThem() throws IllegalAccessException {
     actAs(OWNER);
     userMcpTool.addWorkExperience("Meeds", "Engineer", null, null, null, null, null);
     ProfilePropertySetting experiences = visibleHiddenableSetting(Profile.EXPERIENCES);
@@ -208,7 +208,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void visibleFieldIsReturnedWhenNothingIsHidden() {
+  void visibleFieldIsReturnedWhenNothingIsHidden() throws IllegalAccessException {
     visibleHiddenableSetting(Profile.CITY);
     visibleHiddenableSetting(Profile.COMPANY);
 
@@ -219,7 +219,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void hiddenFieldIsReturnedToItsOwner() {
+  void hiddenFieldIsReturnedToItsOwner() throws IllegalAccessException {
     ProfilePropertySetting city = visibleHiddenableSetting(Profile.CITY);
     hide(city);
     actAs(OWNER);
@@ -230,7 +230,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void hiddenFieldIsReturnedToAnAdministrator() {
+  void hiddenFieldIsReturnedToAnAdministrator() throws IllegalAccessException {
     ProfilePropertySetting city = visibleHiddenableSetting(Profile.CITY);
     hide(city);
     actAs(ADMIN);
@@ -241,7 +241,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void aboutMeIsReturnedWhenItHasNoSetting() {
+  void aboutMeIsReturnedWhenItHasNoSetting() throws IllegalAccessException {
     assertNull(profilePropertyService.getProfileSettingByName(Profile.ABOUT_ME),
                "About me has no profile property setting in a default deployment");
 
@@ -251,7 +251,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void aboutMeIsNotReturnedToAnotherUserWhenItsOwnerHidIt() {
+  void aboutMeIsNotReturnedToAnotherUserWhenItsOwnerHidIt() throws IllegalAccessException {
     ProfilePropertySetting aboutMe = visibleHiddenableSetting(Profile.ABOUT_ME);
     hide(aboutMe);
 
@@ -264,7 +264,7 @@ class UserMcpToolProfileVisibilityTest extends IntegrationTestBase {
   }
 
   @Test
-  void aboutMeIsReturnedWhenItsSettingIsVisibleAndNotHidden() {
+  void aboutMeIsReturnedWhenItsSettingIsVisibleAndNotHidden() throws IllegalAccessException {
     visibleHiddenableSetting(Profile.ABOUT_ME);
 
     assertEquals(ABOUT_ME, userMcpTool.getUserByUsername(OWNER).getAboutMe());
