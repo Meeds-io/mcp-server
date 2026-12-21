@@ -122,6 +122,13 @@ public class McpServerToolService {
   private static final Scope                DISABLED_SCOPE                = Scope.APPLICATION.id("AI_AGENT_TOOL_DISABLED_"
                                                                                                  + TOOLS_KEY);
 
+  /**
+   * Scope of a user's per-tool « Never » entries, stored in that user's own
+   * settings ({@code Context.USER}). Not keyed on {@link #TOOLS_KEY}: a new
+   * definitions key resets the administrators' edits, never a user's choice.
+   */
+  private static final Scope                NEVER_SCOPE                   = Scope.APPLICATION.id("AI_AGENT_TOOL_NEVER");
+
   @Autowired
   private PortalContainer                   container;
 
@@ -278,6 +285,122 @@ public class McpServerToolService {
       settingService.set(AI_AGENT_CONTEXT, ALWAYS_ASK_SCOPE, toolName, SettingValue.create(Boolean.TRUE.toString()));
     } else {
       settingService.remove(AI_AGENT_CONTEXT, ALWAYS_ASK_SCOPE, toolName);
+    }
+  }
+
+  /**
+   * Tells whether a user set a tool to « Never »: the tool is offered to none
+   * of that user's agents and every call made as that user is refused, before
+   * any standing approval is looked up. Read from the user's settings on every
+   * call, past the setting cache, so a choice made on another node holds here
+   * at once. An absent entry means the tool is not off; an entry that can't be
+   * read counts as « Never ».
+   *
+   * @param username the user the call runs as
+   * @param toolName the MCP tool name
+   * @return true when the user set the tool to « Never », or when the entry
+   *         can't be read; false for a blank user or tool name
+   */
+  public boolean isToolNeverFor(String username, String toolName) {
+    if (StringUtils.isBlank(username) || StringUtils.isBlank(toolName)) {
+      return false;
+    }
+    try {
+      SettingValue<?> entry = readNeverEntries(username).get(toolName);
+      return isTrue(entry);
+    } catch (RuntimeException e) {
+      log.warn("The 'never' entry of tool '{}' for user '{}' couldn't be read ({}): the tool is treated as off",
+               toolName,
+               username,
+               e.getMessage());
+      log.debug("Never entry read failure", e);
+      return true;
+    }
+  }
+
+  /**
+   * The names of the tools a user set to « Never », with one read of the
+   * user's entries.
+   *
+   * @param username the user, may be null
+   * @return the tool names, empty for no user, every known tool when the
+   *         entries can't be read
+   */
+  @SuppressWarnings("rawtypes")
+  public Set<String> getNeverToolNames(String username) {
+    if (StringUtils.isBlank(username)) {
+      return Collections.emptySet();
+    }
+    Map<String, SettingValue> entries;
+    try {
+      entries = readNeverEntries(username);
+    } catch (RuntimeException e) {
+      log.warn("The 'never' entries of user '{}' couldn't be read ({}): every tool is treated as off",
+               username,
+               e.getMessage());
+      return new HashSet<>(getToolDefinitions().keySet());
+    }
+    return entries.entrySet()
+                  .stream()
+                  .filter(e -> isTrue(e.getValue()))
+                  .map(Map.Entry::getKey)
+                  .collect(Collectors.toSet());
+  }
+
+  /**
+   * The names of the tools a user set to « Never », as
+   * {@link #getNeverToolNames(String)} reads them, for a caller that must not
+   * present a failed read as the user's choice (EXO-97382): the settings list,
+   * the line telling the model what the user turned off, and the call gates,
+   * which refuse the call on its exception with a reply that names no choice.
+   * The offer fails closed through {@link #getNeverToolNames(String)} and
+   * {@link #isToolNeverFor(String, String)}.
+   *
+   * @param username the user, may be null
+   * @return the tool names, empty for no user
+   * @throws IllegalStateException when the entries can't be read
+   */
+  @SuppressWarnings("rawtypes")
+  public Set<String> readNeverToolNames(String username) {
+    if (StringUtils.isBlank(username)) {
+      return Collections.emptySet();
+    }
+    Map<String, SettingValue> entries;
+    try {
+      entries = readNeverEntries(username);
+    } catch (RuntimeException e) {
+      throw new IllegalStateException("The 'never' entries of a user couldn't be read", e);
+    }
+    return entries.entrySet()
+                  .stream()
+                  .filter(e -> isTrue(e.getValue()))
+                  .map(Map.Entry::getKey)
+                  .collect(Collectors.toSet());
+  }
+
+  /**
+   * Sets or clears a user's « Never » on a tool, see
+   * {@link #isToolNeverFor(String, String)}. The caller passes the
+   * authenticated user, never a name read from a request body.
+   *
+   * @param username the user, which must not be blank
+   * @param toolName the MCP tool name, which must exist
+   * @param never    true to set « Never », false to clear it
+   * @throws IllegalArgumentException when the user is blank or the tool
+   *           doesn't exist
+   */
+  public void setToolNever(String username, String toolName, boolean never) {
+    if (StringUtils.isBlank(username)) {
+      throw new IllegalArgumentException("A user is required");
+    }
+    if (getToolDefinition(toolName) == null) {
+      throw new IllegalArgumentException("Tool with name '%s' not found".formatted(toolName));
+    }
+    log.info("Set AI Agent Tool '{}' never for user '{}': {}", toolName, username, never);
+    if (never) {
+      settingService.set(Context.USER.id(username), NEVER_SCOPE, toolName, SettingValue.create(Boolean.TRUE.toString()));
+    } else {
+      settingService.remove(Context.USER.id(username), NEVER_SCOPE, toolName);
     }
   }
 
@@ -633,6 +756,36 @@ public class McpServerToolService {
   public void disableMcpServer() {
     featureService.saveActiveFeature(MCP_SERVER_FEATURE, false);
     mcpEnabled = null;
+  }
+
+  /**
+   * Reads every « Never » entry of a user from the database, past the setting
+   * cache.
+   *
+   * @param username the user
+   * @return the entries by tool name, empty when none is set
+   * @throws IllegalStateException when the store answers nothing at all, which
+   *           only a failure does
+   */
+  @SuppressWarnings("rawtypes")
+  private Map<String, SettingValue> readNeverEntries(String username) {
+    Context context = Context.USER.id(username);
+    Map<String, SettingValue> entries = settingService.getSettingsByContextAndScope(context.getName(),
+                                                                                    context.getId(),
+                                                                                    NEVER_SCOPE.getName(),
+                                                                                    NEVER_SCOPE.getId());
+    if (entries == null) {
+      throw new IllegalStateException("No answer from the setting store");
+    }
+    return entries;
+  }
+
+  /**
+   * @param value a stored flag, may be null
+   * @return true when the flag holds {@code "true"}
+   */
+  private static boolean isTrue(SettingValue<?> value) {
+    return value != null && value.getValue() != null && Boolean.parseBoolean(value.getValue().toString());
   }
 
   /**

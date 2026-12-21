@@ -41,6 +41,7 @@ import org.springframework.web.servlet.function.ServerResponse;
 import io.meeds.mcp.server.service.McpServerToolService;
 import io.meeds.mcp.server.service.McpToolListingCache;
 import io.meeds.mcp.server.util.McpToolArgumentUtils;
+import io.meeds.mcp.server.util.McpToolUtils;
 
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpAsyncServer;
@@ -321,14 +322,17 @@ public class McpServerToolListingHandlerConfiguration {
 
     /**
      * Builds the {@code tools/list} handler that replaces the SDK's, answering
-     * from {@link McpToolListingCache}.
+     * from {@link McpToolListingCache} for the calling user: an external
+     * client's listing leaves out the user's « Never » tools (EXO-97382); the
+     * internal client's keeps them, ai filtering them per user and per turn;
+     * a caller with no resolvable user gets the list its scopes allow.
      *
      * @return the handler
      */
     private McpRequestHandler<McpSchema.ListToolsResult> toolsListRequestHandler() {
       return (exchange, params) -> {
         Assert.notNull(getMcpServerToolService(), "Mcp Server Tool Service shouldn't be null");
-        return listingCache.list(SecurityContextHolder.getContext().getAuthentication());
+        return listingCache.list(SecurityContextHolder.getContext().getAuthentication(), McpToolUtils.getCurrentUserName());
       };
     }
 
