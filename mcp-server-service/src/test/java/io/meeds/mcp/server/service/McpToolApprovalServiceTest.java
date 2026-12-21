@@ -20,6 +20,7 @@ package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_NAME_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
@@ -601,6 +602,36 @@ class McpToolApprovalServiceTest {
     assertThat(events.getAllValues()).hasSize(5)
                                      .allSatisfy(event -> assertThat(event.get(AI_AGENT_TOOL_INPUT_PARAM)).contains("[image, 2.0 MB]")
                                                                                                           .hasSizeLessThan(200));
+  }
+
+  /**
+   * The agent a call ran for goes out with its trace, so that EVA's Activity
+   * view names it (EXO-97383); a call with no agent carries none.
+   */
+  @Test
+  void theAgentOfACallGoesOutWithItsTrace() {
+    service.traceToolExecution(UserToolExecution.builder()
+                                                .id(REQUEST_ID)
+                                                .username(USERNAME)
+                                                .toolName("tool")
+                                                .agentNameId("agent-1")
+                                                .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                .startTime(System.currentTimeMillis())
+                                                .build());
+    service.traceToolExecution(UserToolExecution.builder()
+                                                .id("other")
+                                                .username(USERNAME)
+                                                .toolName("tool")
+                                                .agentNameId(" ")
+                                                .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                .startTime(System.currentTimeMillis())
+                                                .build());
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, times(2)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues().get(0)).containsEntry(AI_AGENT_TOOL_AGENT_NAME_ID_PARAM, "agent-1");
+    assertThat(events.getAllValues().get(1)).doesNotContainKey(AI_AGENT_TOOL_AGENT_NAME_ID_PARAM);
   }
 
   /**
