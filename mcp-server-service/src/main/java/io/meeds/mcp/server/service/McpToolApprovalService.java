@@ -66,7 +66,7 @@ import org.cometd.bayeux.server.ServerSession;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
@@ -99,7 +99,9 @@ import lombok.extern.slf4j.Slf4j;
  * answer wins, and an "Always allow" answer creates its standing approval
  * once, from the pending call the server recorded.
  */
-@Component
+// a @Service, which the Kernel <-> Spring bridge exports to the other webapps
+// (EVA keeps away cards and sends waiting cards again, EXO-97384)
+@Service
 @Slf4j
 public class McpToolApprovalService {
 

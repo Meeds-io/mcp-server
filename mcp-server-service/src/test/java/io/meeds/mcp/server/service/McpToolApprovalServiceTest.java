@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
@@ -1228,6 +1229,12 @@ class McpToolApprovalServiceTest {
   void timeout_defaultsToFiveMinutes() throws Exception {
     assertThat(McpToolApprovalService.class.getDeclaredField("timeout").getAnnotation(Value.class).value())
       .isEqualTo("${meeds.mcp.tool.userApproval.timeout:300000}");
+  }
+
+  @Test
+  void isExportedToTheOtherWebapps() {
+    // the bridge exports @Service beans only: a @Component stays unseen by EVA
+    assertTrue(McpToolApprovalService.class.isAnnotationPresent(org.springframework.stereotype.Service.class));
   }
 
 }
