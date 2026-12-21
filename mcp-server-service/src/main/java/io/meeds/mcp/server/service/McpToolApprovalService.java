@@ -471,6 +471,9 @@ public class McpToolApprovalService {
       parameters.put(AI_AGENT_TOOL_GRANT_ID_PARAM, String.valueOf(toolExecution.getGrantId()));
       parameters.put(AI_AGENT_TOOL_GRANT_OWNER_TYPE_PARAM, StringUtils.defaultIfBlank(toolExecution.getGrantOwnerType(), ""));
     }
+    if (StringUtils.isNotBlank(toolExecution.getAgentNameId())) {
+      parameters.put(AI_AGENT_TOOL_AGENT_NAME_ID_PARAM, toolExecution.getAgentNameId());
+    }
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());
       parameters.put(AI_AGENT_TOOL_ACTOR_KIND_PARAM, StringUtils.defaultString(toolExecution.getActorKind()));
