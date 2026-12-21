@@ -128,8 +128,53 @@ class McpToolListingCacheTest {
     assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), listedNames());
   }
 
+  /**
+   * A tool a user set to « Never » is not listed for that user, while another
+   * user with the same scopes still gets it from the same cached entry: the
+   * user's choice is applied at every read, after the cache, whose key holds
+   * no user (EXO-97382). Mutant: the per-user step left out, or applied inside
+   * the cached entry, which lists the tool to john or drops it for mary.
+   */
+  @Test
+  @DisplayName("A tool a user set to Never is not listed for that user, and still is for another user with the same scopes")
+  void aToolTheUserSetToNeverIsNotListedForThatUserOnly() {
+    lenient().when(settingService.getSettingsByContextAndScope(eq("GLOBAL"), any(), any(), any())).thenReturn(Map.of());
+    neverFor("john", Map.of(ALPHA_TOOL, SettingValue.create("true")));
+    neverFor("mary", Map.of());
+
+    assertEquals(List.of(BETA_TOOL), listedNames("john"));
+    assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), listedNames("mary"));
+    assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), listedNames(null));
+    assertEquals(1, builds.get(), "one entry for every caller with the same scopes");
+  }
+
+  /**
+   * A user's « Never » entries that can't be read list nothing to that user,
+   * as unreadable switched-off flags list nothing to anyone.
+   */
+  @Test
+  @DisplayName("A user's Never entries that can't be read list nothing to that user")
+  void aFailedReadOfTheUsersNeverEntriesListsNothing() {
+    lenient().when(settingService.getSettingsByContextAndScope(eq("GLOBAL"), any(), any(), any())).thenReturn(Map.of());
+    when(settingService.getSettingsByContextAndScope(eq("USER"), eq("john"), any(), any())).thenThrow(new RuntimeException("store down"));
+
+    assertEquals(List.of(), listedNames("john"));
+  }
+
   private List<String> listedNames() {
     return cache.list(caller).block().tools().stream().map(Tool::name).toList();
+  }
+
+  private List<String> listedNames(String username) {
+    return cache.list(caller, username).block().tools().stream().map(Tool::name).toList();
+  }
+
+  @SuppressWarnings({ "rawtypes", "unchecked" })
+  private void neverFor(String username, Map<String, SettingValue<?>> entries) {
+    when(settingService.getSettingsByContextAndScope(eq("USER"),
+                                                     eq(username),
+                                                     eq("APPLICATION"),
+                                                     eq("AI_AGENT_TOOL_NEVER"))).thenReturn((Map) entries);
   }
 
   @SuppressWarnings({ "rawtypes", "unchecked" })

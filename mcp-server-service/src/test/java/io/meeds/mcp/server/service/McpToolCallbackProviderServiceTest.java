@@ -383,6 +383,76 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * A tool the user set to « Never » is refused before any standing approval
+   * is looked up and before any card: no grant, a platform policy included,
+   * runs it, the user is never asked, and the refusal tells the model where the
+   * user turns it back on (EXO-97382). Mutant: the check moved after
+   * {@code findApplicableGrant}, which ran the call under the grant.
+   */
+  @Test
+  void call_toolTheUserSetToNever_refusedBeforeAnyGrantOrCard() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    McpToolGrant grant = McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.PLATFORM).build();
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
+    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(true);
+
+    UserToolRefusedException e = assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("turned off by the user"), e.getMessage());
+    assertTrue(e.getMessage().contains("Tool permissions"), e.getMessage());
+    verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+    verify(mcpToolGrantService, never()).recordUse(any(), any());
+    verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A tool without approval, a read, is refused too once the user set it to
+   * « Never »: the choice is about the tool, not about its card.
+   */
+  @Test
+  void call_readToolTheUserSetToNever_refused() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(true);
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A « Never » set while the card waits holds: the approved call is refused
+   * after the answer, as a switch-off made meanwhile is. Mutant: the check
+   * made only before the card, which ran the call.
+   */
+  @Test
+  void call_neverSetWhileTheCardWaits_refusedAfterTheApproval() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(false, true);
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * Another user's « Never » is not asked: the call's own user is.
+   */
+  @Test
+  void call_neverIsAskedForTheUserTheCallRunsAs() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
+
+    String output = toolCallback.call(TOOL_INPUT);
+
+    assertTrue(output.contains("Hello Bob"), output);
+    verify(mcpServerToolService, times(2)).isToolNeverFor(USERNAME, TOOL_METHOD);
+  }
+
+  /**
    * The grant decision gets the call as the server resolved it: user, snake
    * case tool name, trusted agent and conversation headers, the client, the
    * retry flag, and the arguments as the tool receives them.

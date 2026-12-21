@@ -1222,6 +1222,85 @@ class McpToolServerServiceTest {
   }
 
   /**
+   * A user's « Never » is read from that user's own settings on every call, so
+   * another user's choice never applies, and an absent entry means the tool is
+   * not off (EXO-97382).
+   */
+  @Test
+  void isToolNeverFor_readsTheUsersOwnSettingsOnEveryCall() {// NOSONAR
+    when(settingService.getSettingsByContextAndScope("USER", USERNAME, "APPLICATION", "AI_AGENT_TOOL_NEVER"))
+                                                                                                          .thenReturn(Map.of(TOOL_NAME,
+                                                                                                                             SettingValue.create("true")),
+                                                                                                                      Map.of());
+    lenient().when(settingService.getSettingsByContextAndScope("USER", "mary", "APPLICATION", "AI_AGENT_TOOL_NEVER"))
+             .thenReturn(Map.of());
+
+    assertTrue(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_NAME));
+    assertFalse(mcpServerToolService.isToolNeverFor("mary", TOOL_NAME));
+    assertFalse(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_NAME));
+    assertFalse(mcpServerToolService.isToolNeverFor(" ", TOOL_NAME));
+    assertFalse(mcpServerToolService.isToolNeverFor(USERNAME, " "));
+  }
+
+  /**
+   * A « Never » that can't be read fails closed: the tool is treated as off for
+   * that user, as an unreadable « always ask » counts as set.
+   */
+  @Test
+  void isToolNeverFor_failsClosedWhenTheEntryCantBeRead() {// NOSONAR
+    when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"))
+                                                                                .thenReturn(null);
+
+    assertTrue(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_NAME));
+    assertTrue(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_NAME));
+  }
+
+  /**
+   * The names a user set to « Never », and every known tool when they can't be
+   * read, so that a listing fails closed; no user means no entry.
+   */
+  @Test
+  void getNeverToolNames_listsTheUsersOffToolsAndFailsClosed() {// NOSONAR
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL,
+                                                   tool(ALPHA_TOOL, "A", TYPE_OBJECT, true, false),
+                                                   BETA_TOOL,
+                                                   tool(BETA_TOOL, "B", TYPE_OBJECT, true, false)));
+    when(settingService.getSettingsByContextAndScope("USER", USERNAME, "APPLICATION", "AI_AGENT_TOOL_NEVER"))
+                                                                                                          .thenReturn(Map.of(ALPHA_TOOL,
+                                                                                                                             SettingValue.create("true"),
+                                                                                                                             BETA_TOOL,
+                                                                                                                             SettingValue.create("false")))
+                                                                                                          .thenReturn(null);
+
+    assertEquals(Set.of(ALPHA_TOOL), mcpServerToolService.getNeverToolNames(USERNAME));
+    assertEquals(Set.of(ALPHA_TOOL, BETA_TOOL), mcpServerToolService.getNeverToolNames(USERNAME));
+    assertEquals(Set.of(), mcpServerToolService.getNeverToolNames(null));
+  }
+
+  /**
+   * Setting « Never » stores it in the user's own settings, clearing it
+   * removes it, and an unknown tool or a missing user is refused.
+   */
+  @Test
+  void setToolNever_storesOrRemovesTheUsersEntry() {// NOSONAR
+    mcpServerToolService.setToolDefinitions(Map.of(TOOL_NAME, tool(TOOL_NAME, "T", TYPE_OBJECT, true, false)));
+
+    mcpServerToolService.setToolNever(USERNAME, TOOL_NAME, true);
+    verify(settingService).set(argThat(context -> "USER".equals(context.getName()) && USERNAME.equals(context.getId())),
+                               argThat(scope -> "AI_AGENT_TOOL_NEVER".equals(scope.getId())),
+                               eq(TOOL_NAME),
+                               argThat(value -> "true".equals(value.getValue())));
+
+    mcpServerToolService.setToolNever(USERNAME, TOOL_NAME, false);
+    verify(settingService).remove(argThat(context -> "USER".equals(context.getName()) && USERNAME.equals(context.getId())),
+                                  argThat(scope -> "AI_AGENT_TOOL_NEVER".equals(scope.getId())),
+                                  eq(TOOL_NAME));
+
+    assertThrows(IllegalArgumentException.class, () -> mcpServerToolService.setToolNever(USERNAME, "unknown_tool", true));
+    assertThrows(IllegalArgumentException.class, () -> mcpServerToolService.setToolNever(" ", TOOL_NAME, true));
+  }
+
+  /**
    * Only the approval scope counts as "can be asked".
    */
   @Test
