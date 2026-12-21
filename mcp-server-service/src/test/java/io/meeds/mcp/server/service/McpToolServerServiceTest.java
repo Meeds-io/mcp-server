@@ -1278,6 +1278,23 @@ class McpToolServerServiceTest {
   }
 
   /**
+   * The throwing read lists the same names, and throws where the failing-closed
+   * one answers every tool, so that no caller shows a failed read as the user's
+   * choice (EXO-97382). Mutant: readNeverToolNames failing closed too.
+   */
+  @Test
+  void readNeverToolNames_throwsWhenTheEntriesCantBeRead() {// NOSONAR
+    when(settingService.getSettingsByContextAndScope("USER", USERNAME, "APPLICATION", "AI_AGENT_TOOL_NEVER"))
+                                                                                                          .thenReturn(Map.of(ALPHA_TOOL,
+                                                                                                                             SettingValue.create("true")))
+                                                                                                          .thenReturn(null);
+
+    assertEquals(Set.of(ALPHA_TOOL), mcpServerToolService.readNeverToolNames(USERNAME));
+    assertThrows(IllegalStateException.class, () -> mcpServerToolService.readNeverToolNames(USERNAME));
+    assertEquals(Set.of(), mcpServerToolService.readNeverToolNames(" "));
+  }
+
+  /**
    * Setting « Never » stores it in the user's own settings, clearing it
    * removes it, and an unknown tool or a missing user is refused.
    */

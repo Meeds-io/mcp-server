@@ -348,6 +348,35 @@ public class McpServerToolService {
   }
 
   /**
+   * The names of the tools a user set to « Never », as
+   * {@link #getNeverToolNames(String)} reads them, for a caller that must not
+   * present a failed read as the user's choice: the settings list, and the
+   * line telling the model what the user turned off (EXO-97382). The offer and
+   * the call gate keep failing closed through the other reads.
+   *
+   * @param username the user, may be null
+   * @return the tool names, empty for no user
+   * @throws IllegalStateException when the entries can't be read
+   */
+  @SuppressWarnings("rawtypes")
+  public Set<String> readNeverToolNames(String username) {
+    if (StringUtils.isBlank(username)) {
+      return Collections.emptySet();
+    }
+    Map<String, SettingValue> entries;
+    try {
+      entries = readNeverEntries(username);
+    } catch (RuntimeException e) {
+      throw new IllegalStateException("The 'never' entries of a user couldn't be read", e);
+    }
+    return entries.entrySet()
+                  .stream()
+                  .filter(e -> isTrue(e.getValue()))
+                  .map(Map.Entry::getKey)
+                  .collect(Collectors.toSet());
+  }
+
+  /**
    * Sets or clears a user's « Never » on a tool, see
    * {@link #isToolNeverFor(String, String)}. The caller passes the
    * authenticated user, never a name read from a request body.
