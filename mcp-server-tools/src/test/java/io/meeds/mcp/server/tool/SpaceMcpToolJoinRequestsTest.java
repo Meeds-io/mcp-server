@@ -32,6 +32,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -176,6 +177,42 @@ class SpaceMcpToolJoinRequestsTest {
 
     assertEquals(List.of("7:Support:mary", "8:Hiring:demo"), describe(page));
     assertEquals(3, page.nextOffset());
+  }
+
+  /**
+   * A first load whose requesters are all hidden is not the list's end: the
+   * page loads on and answers the requests of the next load. Mutant: the
+   * list ended when a full load shows no requester.
+   */
+  @Test
+  void withoutASpaceAFirstLoadOfHiddenRequestersIsNotTheEnd() throws Exception {
+    when(requestsToManage.load(0, 2)).thenReturn(new Space[] { request(7L, "Support", GHOST),
+        request(7L, "Support", GHOST) });
+    when(requestsToManage.load(2, 2)).thenReturn(new Space[] { request(8L, "Hiring", "mary"),
+        request(8L, "Hiring", "demo") });
+
+    SpaceJoinRequestsPageModel page = toolLimitedTo(null).listSpaceJoinRequests(null, 0, 2);
+
+    assertEquals(List.of("8:Hiring:mary", "8:Hiring:demo"), describe(page));
+    assertEquals(4, page.nextOffset());
+  }
+
+  /**
+   * A page stops after {@code MAX_JOIN_REQUESTS_LOADS} loads of hidden
+   * requesters and still says where the next page starts, so the model reads
+   * on rather than taking it as the end. Mutants: no next offset after the
+   * last load; a load more than the cap.
+   */
+  @Test
+  void withoutASpaceAPageOfOnlyHiddenRequestersStopsAtTheCapAndGivesTheNextOffset() throws Exception {
+    when(requestsToManage.load(anyInt(), anyInt())).thenReturn(new Space[] { request(7L, "Support", GHOST),
+        request(7L, "Support", GHOST) });
+
+    SpaceJoinRequestsPageModel page = toolLimitedTo(null).listSpaceJoinRequests(null, 0, 2);
+
+    assertTrue(page.requests().isEmpty());
+    assertEquals(2 * SpaceMcpTool.MAX_JOIN_REQUESTS_LOADS, page.nextOffset());
+    verify(requestsToManage, times(SpaceMcpTool.MAX_JOIN_REQUESTS_LOADS)).load(anyInt(), anyInt());
   }
 
   /**

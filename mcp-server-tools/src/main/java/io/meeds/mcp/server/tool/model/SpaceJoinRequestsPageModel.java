@@ -32,9 +32,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * @param nextOffset the offset the next page starts at, null when the list
  *                     has ended
  * @param hasMore    true when more requests may follow, that is when
- *                     {@code nextOffset} is not null: a page that ends
- *                     exactly at the end of the list still says it, and the
- *                     next page is then empty
+ *                     {@code nextOffset} is not null; on the list of every
+ *                     managed space, a page that ends exactly at the end of
+ *                     the list still says it, and the next page is then
+ *                     empty
  */
 @JsonInclude(value = Include.NON_NULL)
 public record SpaceJoinRequestsPageModel(
