@@ -1,6 +1,13 @@
 {
   "tools": [
     {
+      "name": "list_space_join_requests",
+      "replaced_definitions": [
+        "b59ad9916018b5f274c6843f994b07af815b63fcdf85b0153187e04bfdab336f",
+        "7f93bf2aac70e0b486fe2400b7ef9485d29989bf4b456ac3a6cd28a408e82be0"
+      ]
+    },
+    {
       "name": "get_activities_since_days",
       "replaced_definitions": [
         "e8b0fb50e78bd5aa8723f6c523246dd697003ce9d23c936f0771e21d395e04f9"

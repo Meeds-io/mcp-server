@@ -215,4 +215,33 @@ class ToolDefinitionUpgradesTest {
                "the since-days activities text shipped before EXO-96880 is not replaced");
   }
 
+  /**
+   * The join requests tool, which now lists every managed space without a
+   * space (EXO-98003), reaches every booted instance: both texts it shipped
+   * before are listed as replaced, the one whose limit reads « (max 100) »
+   * and the one the releases up to 7.3.0-20261129 shipped without it.
+   * Mutants: either digest removed or changed.
+   */
+  @Test
+  void spaceJoinRequestsReplacesTheTextItShippedBeforeTheManagedSpacesListing() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "list_space_join_requests".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "List the users who have requested to join a space and are awaiting validation. "
+        + "The current user must be a manager of the space.";
+    for (String limit : List.of("Limit of requests to retrieve", "Limit of requests to retrieve (max 100)")) {
+      String formerSchema = "{\"type\":\"object\",\"properties\":{"
+          + "\"space_id\":{\"type\":\"integer\",\"description\":\"Identifier of the space\"},"
+          + "\"offset\":{\"type\":\"integer\",\"description\":\"Offset of requests to retrieve\"},"
+          + "\"limit\":{\"type\":\"integer\",\"description\":\"" + limit + "\"}},"
+          + "\"required\":[\"space_id\"]}";
+      assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+                 "the join requests text whose limit reads « " + limit + " » is not replaced");
+    }
+  }
+
 }
