@@ -20,7 +20,9 @@ package io.meeds.mcp.server.tool.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
@@ -127,6 +129,43 @@ class ActivityToolUtilsTest {
     assertEquals(474431L, model.id());
     assertEquals(474400L, model.activityId());
     assertNull(model.parentCommentId());
+  }
+
+  /**
+   * A comment maps with the number of its replies: its id carries the comment
+   * prefix, which the comment count is never asked with, as the storage reads
+   * it as a number.
+   */
+  @Test
+  void toActivityModelOfACommentCountsItsRepliesByItsNumber() {
+    ExoSocialActivity comment = mock(ExoSocialActivity.class);
+    when(comment.getId()).thenReturn("comment156");
+    when(comment.isComment()).thenReturn(true);
+    when(comment.getParentId()).thenReturn("150");
+    when(currentUserAclIdentity.getUserId()).thenReturn(TESTUSER);
+    when(identityManager.getOrCreateUserIdentity(TESTUSER)).thenReturn(mock(org.exoplatform.social.core.identity.model.Identity.class));
+    when(activityManager.getNumberOfAllComments(anyString())).thenAnswer(inv -> {
+      // The storage parses the id as a number
+      Long.parseLong(inv.<String>getArgument(0));
+      return 2;
+    });
+
+    ActivityModel model = ActivityToolUtils.toActivityModel(activityManager,
+                                                            spaceService,
+                                                            identityManager,
+                                                            userAcl,
+                                                            permanentLinkService,
+                                                            profilePropertyService,
+                                                            translationService,
+                                                            i18NActivityProcessor,
+                                                            portalConfigService,
+                                                            comment,
+                                                            currentUserAclIdentity,
+                                                            null);
+
+    assertEquals(156L, model.id());
+    assertEquals(2, model.numberOfComments());
+    verify(activityManager).getNumberOfAllComments("156");
   }
 
   /**
