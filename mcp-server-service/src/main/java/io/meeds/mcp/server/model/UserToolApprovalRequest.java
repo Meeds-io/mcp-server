@@ -42,6 +42,12 @@ public class UserToolApprovalRequest {
   private McpToolGrantConstraint offeredConstraint;
 
   /**
+   * Whether the card is kept for later when its wait ends, instead of timing
+   * out: its user is away (EXO-97384).
+   */
+  private volatile boolean       keepOnTimeout;
+
+  /**
    * @param username the user the card is shown to
    */
   public UserToolApprovalRequest(String username) {

@@ -265,10 +265,38 @@ public class McpToolApprovalService {
     } else if (approvalAnswer.isAnswered()) {
       sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
       return approvalAnswer.isApproved();
+    } else if (approvalRequest.isKeepOnTimeout()) {
+      // its user is away: the card waits in the user's alerts, as kept
+      // (EXO-97384)
+      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, toolName, toolInput, username, grantRequest);
+      throw new UserToolKeptException(KEPT_RESULT);
     } else { // Timed out
       sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, toolName, toolInput, username, grantRequest);
       throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
     }
+  }
+
+  /**
+   * Marks a pending card of the user as kept for later once its wait ends,
+   * instead of timing out (EXO-97384): the user is away, told by a
+   * notification, and finds the call waiting in their alerts whenever they
+   * come back. An answer given before the wait ends still counts. Only a
+   * flag is written, under no lock.
+   *
+   * @param id the card's request id
+   * @param username the user asking, who must be the card's
+   * @return false when the user has no pending card with this id
+   */
+  public boolean keepOnTimeout(String id, String username) {
+    if (id == null || username == null) {
+      return false;
+    }
+    UserToolApprovalRequest approvalRequest = userRequests.get(id);
+    if (approvalRequest == null || !username.equals(approvalRequest.getUsername())) {
+      return false;
+    }
+    approvalRequest.setKeepOnTimeout(true);
+    return true;
   }
 
   /**

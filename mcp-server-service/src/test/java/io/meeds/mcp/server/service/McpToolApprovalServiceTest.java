@@ -306,6 +306,65 @@ class McpToolApprovalServiceTest {
                                                      USERNAME)).isInstanceOf(UserToolTimeoutException.class);
   }
 
+  /**
+   * A card whose user is away (EXO-97384) is kept for later when its wait
+   * ends, as if the user had answered « Keep for later »: the call ends as
+   * kept, never as timed out.
+   */
+  @Test
+  @SneakyThrows
+  void aCardMarkedAwayIsKeptWhenItsWaitEnds() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    assertThat(service.keepOnTimeout(REQUEST_ID, USERNAME)).isTrue();
+
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class)
+                                                              .hasMessageContaining(McpToolApprovalService.KEPT_RESULT);
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues()).extracting(payload -> payload.get("type"))
+                                     .contains("APPROVAL_KEPT")
+                                     .doesNotContain("APPROVAL_TIMEOUT");
+  }
+
+  /**
+   * A card marked away is still answered as usual before its wait ends.
+   */
+  @Test
+  @SneakyThrows
+  void aCardMarkedAwayIsStillAnsweredBeforeItsWaitEnds() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
+
+    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+  }
+
+  /**
+   * Only the card's own user's card is marked: another user's, or an
+   * unknown card, is left as it is.
+   */
+  @Test
+  @SneakyThrows
+  void onlyTheCardsOwnUserMarksItAway() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+
+    assertThat(service.keepOnTimeout(REQUEST_ID, "otherUser")).isFalse();
+    assertThat(service.keepOnTimeout("unknown", USERNAME)).isFalse();
+    assertThat(service.keepOnTimeout(REQUEST_ID, null)).isFalse();
+    assertThat(getRequests().get(REQUEST_ID).isKeepOnTimeout()).isFalse();
+  }
+
   @Test
   @SneakyThrows
   void requestApprovalWithoutConversationTimesOutInsteadOfFailing() {
