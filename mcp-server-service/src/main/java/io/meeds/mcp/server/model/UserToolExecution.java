@@ -74,6 +74,15 @@ public class UserToolExecution {
   /** What triggered the call, or null when unknown. */
   private String              origin;
 
+  /**
+   * The internal client's agent header, or null when it sent none: the agent
+   * the call ran for, or the grant scope of a scheduled run
+   * ({@code schedule:<id>}) or of a digital worker
+   * ({@code agent-user:<login>:space:<id>}), which is no agent. EVA's Activity
+   * view reads it (EXO-97383).
+   */
+  private String              agentNameId;
+
   // Workaround javadoc error not reading lombok classes
   public static class UserToolExecutionBuilder { // NOSONAR
   }
