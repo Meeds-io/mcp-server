@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
@@ -32,6 +33,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -304,6 +306,145 @@ class McpToolApprovalServiceTest {
                                                      "tool",
                                                      "{}",
                                                      USERNAME)).isInstanceOf(UserToolTimeoutException.class);
+  }
+
+  /**
+   * A card whose user is away (EXO-97384) is kept for later when its wait
+   * ends, as if the user had answered « Keep for later »: the call ends as
+   * kept, never as timed out.
+   */
+  @Test
+  @SneakyThrows
+  void aCardMarkedAwayIsKeptWhenItsWaitEnds() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    assertThat(service.keepOnTimeout(REQUEST_ID, USERNAME)).isTrue();
+
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class)
+                                                              .hasMessageContaining(McpToolApprovalService.KEPT_RESULT);
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues()).extracting(payload -> payload.get("type"))
+                                     .contains("APPROVAL_KEPT")
+                                     .doesNotContain("APPROVAL_TIMEOUT");
+  }
+
+  /**
+   * A card marked away is still answered as usual before its wait ends.
+   */
+  @Test
+  @SneakyThrows
+  void aCardMarkedAwayIsStillAnsweredBeforeItsWaitEnds() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
+
+    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+  }
+
+  /**
+   * Only the card's own user's card is marked: another user's, or an
+   * unknown card, is left as it is.
+   */
+  @Test
+  @SneakyThrows
+  void onlyTheCardsOwnUserMarksItAway() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+
+    assertThat(service.keepOnTimeout(REQUEST_ID, "otherUser")).isFalse();
+    assertThat(service.keepOnTimeout("unknown", USERNAME)).isFalse();
+    assertThat(service.keepOnTimeout(REQUEST_ID, null)).isFalse();
+    assertThat(getRequests().get(REQUEST_ID).isKeepOnTimeout()).isFalse();
+  }
+
+  /**
+   * A page opened after a card was raised (from its notification) gets the
+   * cards still waiting in its conversation (EXO-97384): sent again to the
+   * user's pages only, as first sent, and told to no listener, which would
+   * take it for a new card.
+   */
+  @Test
+  @SneakyThrows
+  void aWaitingCardIsSentAgainToItsUsersPages() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    ArgumentCaptor<String> first = ArgumentCaptor.forClass(String.class);
+    // the card is registered before it is sent
+    verify(continuationService, timeout(2000)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), first.capture());
+
+    assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
+
+    ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
+    // as first sent, marked as sent again
+    assertThat(first.getValue()).doesNotContain("\"resent\"");
+    assertThat(messages.getAllValues().get(1)).contains("\"resent\":\"true\"")
+                                              .contains("\"id\":\"" + REQUEST_ID + "\"")
+                                              .contains("\"type\":\"APPROVAL_REQUEST\"");
+    verify(listenerService, times(1)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), any());
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
+  }
+
+  /**
+   * A card answered, or being answered, is not waiting any more: it is not
+   * sent again, even while its waiter has not woken yet. Mutant: the answer
+   * check removed.
+   */
+  @Test
+  void anAnsweredOrClaimedCardIsNotSentAgain() {
+    UserToolApprovalRequest answered = putRequestAndAnswer("answered", USERNAME);
+    answered.setConversationId("conv");
+    answered.setPublishedParameters(Map.of("id", "answered"));
+    getAnswers().get("answered").setAnswered(true);
+    UserToolApprovalRequest claimed = putRequestAndAnswer("claimed", USERNAME);
+    claimed.setConversationId("conv");
+    claimed.setPublishedParameters(Map.of("id", "claimed"));
+    getAnswers().get("claimed").setClaimed(true);
+    UserToolApprovalRequest waiting = putRequestAndAnswer("waiting", USERNAME);
+    waiting.setConversationId("conv");
+    waiting.setPublishedParameters(Map.of("id", "waiting"));
+
+    assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
+  }
+
+  /**
+   * Another user's card, a card of another conversation, or none is sent
+   * again to nobody. Mutant: the owner or the conversation check removed.
+   */
+  @Test
+  @SneakyThrows
+  void onlyTheUsersOwnCardsOfThatConversationAreSentAgain() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    verify(continuationService, timeout(2000)).sendMessage(any(), eq(COMETD_CHANNEL), any());
+
+    assertThat(service.resendWaitingCards("otherUser", "conv")).isZero();
+    assertThat(service.resendWaitingCards(USERNAME, "other-conv")).isZero();
+    assertThat(service.resendWaitingCards(USERNAME, null)).isZero();
+    assertThat(service.resendWaitingCards(null, "conv")).isZero();
+
+    verify(continuationService, times(1)).sendMessage(any(), eq(COMETD_CHANNEL), any());
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
   @Test
@@ -1088,6 +1229,12 @@ class McpToolApprovalServiceTest {
   void timeout_defaultsToFiveMinutes() throws Exception {
     assertThat(McpToolApprovalService.class.getDeclaredField("timeout").getAnnotation(Value.class).value())
       .isEqualTo("${meeds.mcp.tool.userApproval.timeout:300000}");
+  }
+
+  @Test
+  void isExportedToTheOtherWebapps() {
+    // the bridge exports @Service beans only: a @Component stays unseen by EVA
+    assertTrue(McpToolApprovalService.class.isAnnotationPresent(org.springframework.stereotype.Service.class));
   }
 
 }
