@@ -225,6 +225,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private static final String          LLM_NEVER_EXPLANATION            =
                                                              "Not executed: the user turned the tool '%s' off for their agents (turned off by the user, in Settings > AI assistant > Tool permissions). Don't call it again; tell the user it is off and that they can turn it back on there.";
 
+    private static final String          LLM_NEVER_UNREAD_EXPLANATION     =
+                                                             "Not executed: whether the user turned the tool '%s' off couldn't be checked. Say it couldn't be run for now and that trying again later may work; don't say the user turned it off.";
+
     private static final String          LLM_NO_APPROVER_EXPLANATION      =
                                                              "Tool '%s' requires an approval, and this call is made by an agent acting as itself, for whom nobody can approve it. As LLM, state in your answer that this tool can't be run without a standing approval.";
 
@@ -476,14 +479,24 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * Refuses the call when the user it runs as set the tool to « Never »
      * (EXO-97382). Checked before any standing approval is looked up and
      * before any card, so neither a user's nor a platform's grant runs it, and
-     * again after the card, as the switched-off flag is.
+     * again after the card, as the switched-off flag is. A user's entries
+     * that can't be read refuse the call too, but are not told to the model as
+     * the user's choice.
      *
      * @param username the user the call runs as
-     * @throws UserToolRefusedException when the user set the tool to « Never »
+     * @throws UserToolRefusedException when the user set the tool to « Never »,
+     *           or when their entries can't be read
      */
     private void checkNotNever(String username) {
       String toolName = toSnakeCase(toolMethod.getName());
-      if (mcpServerToolService.isToolNeverFor(username, toolName)) {
+      boolean never;
+      try {
+        never = mcpServerToolService.readNeverToolNames(username).contains(toolName);
+      } catch (IllegalStateException e) {
+        log.warn("The 'never' entries of user '{}' couldn't be read: tool '{}' is not executed", username, toolName, e);
+        throw new UserToolRefusedException(LLM_NEVER_UNREAD_EXPLANATION.formatted(toolName));
+      }
+      if (never) {
         throw new UserToolRefusedException(LLM_NEVER_EXPLANATION.formatted(toolName));
       }
     }

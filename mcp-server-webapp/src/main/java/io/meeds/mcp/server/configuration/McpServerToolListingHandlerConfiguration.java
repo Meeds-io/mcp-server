@@ -40,8 +40,8 @@ import org.springframework.web.servlet.function.ServerResponse;
 
 import io.meeds.mcp.server.service.McpServerToolService;
 import io.meeds.mcp.server.service.McpToolListingCache;
-import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.util.McpToolArgumentUtils;
+import io.meeds.mcp.server.util.McpToolUtils;
 
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpAsyncServer;

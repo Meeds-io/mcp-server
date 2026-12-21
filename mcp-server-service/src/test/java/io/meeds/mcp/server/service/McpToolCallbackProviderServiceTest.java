@@ -56,6 +56,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -394,7 +395,7 @@ class McpToolCallbackProviderServiceTest {
     bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
     McpToolGrant grant = McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.PLATFORM).build();
     lenient().when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
-    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.readNeverToolNames(USERNAME)).thenReturn(Set.of(TOOL_METHOD));
 
     UserToolRefusedException e = assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
 
@@ -414,11 +415,29 @@ class McpToolCallbackProviderServiceTest {
   @Test
   void call_readToolTheUserSetToNever_refused() {// NOSONAR
     bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
-    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
-    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.readNeverToolNames(USERNAME)).thenReturn(Set.of(TOOL_METHOD));
 
     assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
 
+    // refused before the approval branch, whatever the tool's requirement
+    verify(mcpServerToolService, never()).isRequireApproval(any(), any());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A user's « Never » entries that can't be read refuse the call, and the
+   * model is not told the user turned the tool off. Mutant: the failed read
+   * answered as the user's Never.
+   */
+  @Test
+  void call_unreadableNeverEntries_refusedWithoutNamingTheUsersChoice() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpServerToolService.readNeverToolNames(USERNAME)).thenThrow(new IllegalStateException("store down"));
+
+    UserToolRefusedException e = assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("couldn't be checked"), e.getMessage());
+    assertFalse(e.getMessage().contains("turned the tool '" + TOOL_METHOD + "' off for"), e.getMessage());
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
   }
 
@@ -430,7 +449,7 @@ class McpToolCallbackProviderServiceTest {
   @Test
   void call_neverSetWhileTheCardWaits_refusedAfterTheApproval() {// NOSONAR
     bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
-    when(mcpServerToolService.isToolNeverFor(USERNAME, TOOL_METHOD)).thenReturn(false, true);
+    when(mcpServerToolService.readNeverToolNames(USERNAME)).thenReturn(Set.of(), Set.of(TOOL_METHOD));
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
 
     assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
@@ -449,7 +468,7 @@ class McpToolCallbackProviderServiceTest {
     String output = toolCallback.call(TOOL_INPUT);
 
     assertTrue(output.contains("Hello Bob"), output);
-    verify(mcpServerToolService, times(2)).isToolNeverFor(USERNAME, TOOL_METHOD);
+    verify(mcpServerToolService, times(2)).readNeverToolNames(USERNAME);
   }
 
   /**
