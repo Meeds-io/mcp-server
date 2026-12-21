@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -43,12 +44,12 @@ import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
+import io.meeds.mcp.server.tool.model.SpaceJoinRequestsPageModel;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
 import io.meeds.mcp.server.tool.model.SpaceUsersPageModel;
 import io.meeds.mcp.server.tool.model.SpaceTemplateModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
-import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.test.IntegrationTestBase;
 
 class SpaceMcpToolTest extends IntegrationTestBase {
@@ -278,7 +279,49 @@ class SpaceMcpToolTest extends IntegrationTestBase {
   void listSpaceJoinRequestsIsEmptyForNewSpace() throws Exception {
     SpaceModel space = createTestSpace();
 
-    assertNotNull(spaceMcpTool.listSpaceJoinRequests(space.getSpaceId(), 0, 10));
+    SpaceJoinRequestsPageModel page = spaceMcpTool.listSpaceJoinRequests(space.getSpaceId(), 0, 10);
+
+    assertTrue(page.requests().isEmpty());
+    assertNull(page.nextOffset());
+  }
+
+  /**
+   * Without a space, one call lists, through social's requests to manage on
+   * the database, the pending requests of every space where the current user
+   * is a manager, each with its space, and none of a space where they are a
+   * member only (EXO-98003). Mutants: the requests of one space only; the
+   * space of a request swapped.
+   */
+  @Test
+  void listSpaceJoinRequestsWithoutSpaceListsEveryManagedSpace() throws Exception {
+    identityManager.getOrCreateUserIdentity("mary");
+    identityManager.getOrCreateUserIdentity("demo");
+    SpaceModel support = createValidationSpace();
+    SpaceModel hiring = createValidationSpace();
+    SpaceModel memberOnly = createValidationSpace();
+    spaceService.addPendingUser(spaceService.getSpaceById(support.getSpaceId()), "mary");
+    spaceService.addPendingUser(spaceService.getSpaceById(support.getSpaceId()), "demo");
+    spaceService.addPendingUser(spaceService.getSpaceById(hiring.getSpaceId()), "mary");
+    Space memberOnlySpace = spaceService.getSpaceById(memberOnly.getSpaceId());
+    spaceService.addMember(memberOnlySpace, "mary");
+    spaceService.setManager(memberOnlySpace, "mary", true);
+    spaceService.setManager(memberOnlySpace, USERNAME, false);
+    spaceService.addPendingUser(spaceService.getSpaceById(memberOnly.getSpaceId()), "demo");
+
+    List<String> requests = new ArrayList<>();
+    Integer offset = 0;
+    for (int pages = 0; offset != null && pages < 20; pages++) {
+      SpaceJoinRequestsPageModel page = spaceMcpTool.listSpaceJoinRequests(null, offset, 100);
+      page.requests().forEach(r -> requests.add(r.space().spaceId() + ":" + r.user().getUsername()));
+      offset = page.nextOffset();
+    }
+
+    assertNull(offset);
+    assertTrue(requests.containsAll(List.of(support.getSpaceId() + ":mary",
+                                            support.getSpaceId() + ":demo",
+                                            hiring.getSpaceId() + ":mary")),
+               requests.toString());
+    assertFalse(requests.contains(memberOnly.getSpaceId() + ":demo"), requests.toString());
   }
 
   @Test
@@ -394,8 +437,10 @@ class SpaceMcpToolTest extends IntegrationTestBase {
     identityManager.getOrCreateUserIdentity("mary");
     spaceService.addPendingUser(spaceService.getSpaceById(spaceModel.getSpaceId()), "mary");
 
-    List<UserModel> requests = spaceMcpTool.listSpaceJoinRequests(spaceModel.getSpaceId(), 0, 10);
-    assertTrue(requests.stream().anyMatch(u -> "mary".equals(u.getUsername())));
+    SpaceJoinRequestsPageModel requests = spaceMcpTool.listSpaceJoinRequests(spaceModel.getSpaceId(), 0, 10);
+    assertTrue(requests.requests()
+                       .stream()
+                       .anyMatch(r -> "mary".equals(r.user().getUsername()) && r.space().spaceId() == spaceModel.getSpaceId()));
 
     spaceMcpTool.acceptSpaceJoinRequest(spaceModel.getSpaceId(), "mary");
 
