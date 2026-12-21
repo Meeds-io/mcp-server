@@ -18,6 +18,8 @@
  */
 package io.meeds.mcp.server.model;
 
+import java.util.Map;
+
 import lombok.Data;
 
 /**
@@ -40,6 +42,24 @@ public class UserToolApprovalRequest {
 
   /** The argument limit the card may offer, or null. */
   private McpToolGrantConstraint offeredConstraint;
+
+  /**
+   * Whether the card is kept for later when its wait ends, instead of timing
+   * out: its user is away (EXO-97384).
+   */
+  private volatile boolean       keepOnTimeout;
+
+  /**
+   * The conversation the card was raised in, the one its page shows
+   * (EXO-97384).
+   */
+  private String                 conversationId;
+
+  /**
+   * The card as sent to its user's pages, sent again to a page opened later
+   * (EXO-97384), or null until sent.
+   */
+  private volatile Map<String, String> publishedParameters;
 
   /**
    * @param username the user the card is shown to

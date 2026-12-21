@@ -41,6 +41,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ON_BEHALF_OF_P
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ORIGIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_OUTPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
@@ -65,7 +66,7 @@ import org.cometd.bayeux.server.ServerSession;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
@@ -98,7 +99,9 @@ import lombok.extern.slf4j.Slf4j;
  * answer wins, and an "Always allow" answer creates its standing approval
  * once, from the pending call the server recorded.
  */
-@Component
+// a @Service, which the Kernel <-> Spring bridge exports to the other webapps
+// (EVA keeps away cards and sends waiting cards again, EXO-97384)
+@Service
 @Slf4j
 public class McpToolApprovalService {
 
@@ -265,10 +268,72 @@ public class McpToolApprovalService {
     } else if (approvalAnswer.isAnswered()) {
       sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
       return approvalAnswer.isApproved();
+    } else if (approvalRequest.isKeepOnTimeout()) {
+      // its user is away: the card waits in the user's alerts, as kept
+      // (EXO-97384)
+      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, toolName, toolInput, username, grantRequest);
+      throw new UserToolKeptException(KEPT_RESULT);
     } else { // Timed out
       sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, toolName, toolInput, username, grantRequest);
       throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
     }
+  }
+
+  /**
+   * Sends again the user's cards still waiting in a conversation to the
+   * user's pages (EXO-97384): a page opened after a card was raised, from its
+   * notification, never got it. Each card goes as first sent, marked
+   * {@code resent}, to its own user's channel only, and is told to no
+   * listener: it is no new card. A card answered or being answered is not
+   * sent; one answered while it is sent is marked so that a page already
+   * showing its answer keeps it.
+   *
+   * @param username the user asking, whose own cards only are sent
+   * @param conversationId the conversation the page shows
+   * @return how many cards were sent again
+   */
+  public int resendWaitingCards(String username, String conversationId) {
+    if (username == null || conversationId == null) {
+      return 0;
+    }
+    int sent = 0;
+    for (Map.Entry<String, UserToolApprovalRequest> entry : userRequests.entrySet()) {
+      UserToolApprovalRequest approvalRequest = entry.getValue();
+      Map<String, String> published = approvalRequest.getPublishedParameters();
+      UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
+      if (published != null && username.equals(approvalRequest.getUsername())
+          && conversationId.equals(approvalRequest.getConversationId())
+          && (approvalAnswer == null || (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed()))) {
+        Map<String, String> parameters = new HashMap<>(published);
+        parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
+        continuationService.sendMessage(username, COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
+        sent++;
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Marks a pending card of the user as kept for later once its wait ends,
+   * instead of timing out (EXO-97384): the user is away, told by a
+   * notification, and finds the call waiting in their alerts whenever they
+   * come back. An answer given before the wait ends still counts. Only a
+   * flag is written, under no lock.
+   *
+   * @param id the card's request id
+   * @param username the user asking, who must be the card's
+   * @return false when the user has no pending card with this id
+   */
+  public boolean keepOnTimeout(String id, String username) {
+    if (id == null || username == null) {
+      return false;
+    }
+    UserToolApprovalRequest approvalRequest = userRequests.get(id);
+    if (approvalRequest == null || !username.equals(approvalRequest.getUsername())) {
+      return false;
+    }
+    approvalRequest.setKeepOnTimeout(true);
+    return true;
   }
 
   /**
@@ -517,9 +582,10 @@ public class McpToolApprovalService {
       parameters.put(AI_AGENT_TOOL_GRANT_CONSTRAINT_VALUE_PARAM, offeredConstraint.value());
     }
     putActingIdentity(parameters, grantRequest);
-    continuationService.sendMessage(username,
-                                    COMETD_CHANNEL,
-                                    JsonUtils.toJsonString(parameters));
+    String message = JsonUtils.toJsonString(parameters);
+    approvalRequest.setConversationId(conversationId);
+    approvalRequest.setPublishedParameters(new HashMap<>(parameters));
+    continuationService.sendMessage(username, COMETD_CHANNEL, message);
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
   }
 
