@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 import reactor.core.publisher.Mono;
@@ -86,8 +87,12 @@ public class McpToolListingCache {
    *                       scopes as {@code SCOPE_*} authorities
    * @param username       the user the listing is for, null when none can be
    *                       resolved
-   * @return the tools the caller's scopes allow, but the ones switched off and
-   *         the ones the user set to « Never »
+   * @return the tools the caller's scopes allow, but the ones switched off and,
+   *         for an external client, the ones the user set to « Never ». The
+   *         internal client (ai) keeps one tool list per node for every user
+   *         and drops each user's « Never » tools per turn itself, so its
+   *         listing is never reduced to the user whose request happened to
+   *         list first (EXO-97382); the call gate still refuses such a tool.
    */
   public Mono<McpSchema.ListToolsResult> list(Authentication authentication, String username) {
     List<String> key = authentication.getAuthorities()
@@ -103,7 +108,7 @@ public class McpToolListingCache {
                                       .filter(t -> toolService.isScopeAllowedTool(t.name(), authentication))
                                       .toList();
       return Mono.just(McpSchema.ListToolsResult.builder(tools).build());
-    }).map(result -> withoutOffTools(result, username));
+    }).map(result -> withoutOffTools(result, McpToolUtils.isInternalClientAuthentication(authentication) ? null : username));
   }
 
   /**

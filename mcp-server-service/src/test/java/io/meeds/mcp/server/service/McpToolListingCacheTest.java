@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,6 +40,11 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
+import org.springframework.security.oauth2.core.OAuth2TokenIntrospectionClaimNames;
+import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -49,6 +55,7 @@ import org.exoplatform.commons.api.settings.SettingValue;
 import org.exoplatform.services.listener.ListenerService;
 
 import io.meeds.mcp.server.model.SimpleToolDefinition;
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 
 @ExtendWith(MockitoExtension.class)
@@ -146,6 +153,34 @@ class McpToolListingCacheTest {
     assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), listedNames("mary"));
     assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), listedNames(null));
     assertEquals(1, builds.get(), "one entry for every caller with the same scopes");
+  }
+
+  /**
+   * The internal client's listing keeps a user's « Never » tools, whatever
+   * user its request carries: ai keeps one tool list per node for every user
+   * and drops each user's Never tools per turn (EXO-97382). Mutant: the
+   * per-user step applied to the internal client too.
+   */
+  @Test
+  @DisplayName("The internal client's listing keeps a user's Never tools")
+  void theInternalClientsListingKeepsTheUsersNeverTools() {
+    lenient().when(settingService.getSettingsByContextAndScope(eq("GLOBAL"), any(), any(), any())).thenReturn(Map.of());
+    lenient().when(settingService.getSettingsByContextAndScope(eq("USER"), eq("john"), any(), any()))
+             .thenReturn(Map.of(ALPHA_TOOL, SettingValue.create("true")));
+    List<GrantedAuthority> authorities = List.of(new SimpleGrantedAuthority(McpServerToolService.READ_SCOPE_AUTHORITY));
+    DefaultOAuth2AuthenticatedPrincipal principal =
+                                                  new DefaultOAuth2AuthenticatedPrincipal(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID,
+                                                                                          Map.of(OAuth2TokenIntrospectionClaimNames.CLIENT_ID,
+                                                                                                 McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID),
+                                                                                          authorities);
+    OAuth2AccessToken token = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
+                                                    "internal",
+                                                    Instant.now(),
+                                                    Instant.now().plusSeconds(60));
+    Authentication internal = new BearerTokenAuthentication(principal, token, authorities);
+
+    assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), cache.list(internal, "john").block().tools().stream().map(Tool::name).toList());
+    assertEquals(List.of(BETA_TOOL), listedNames("john"));
   }
 
   /**

@@ -322,9 +322,10 @@ public class McpServerToolListingHandlerConfiguration {
 
     /**
      * Builds the {@code tools/list} handler that replaces the SDK's, answering
-     * from {@link McpToolListingCache} for the calling user, whose « Never »
-     * tools are left out (EXO-97382); a caller with no resolvable user gets the
-     * list its scopes allow.
+     * from {@link McpToolListingCache} for the calling user: an external
+     * client's listing leaves out the user's « Never » tools (EXO-97382); the
+     * internal client's keeps them, ai filtering them per user and per turn;
+     * a caller with no resolvable user gets the list its scopes allow.
      *
      * @return the handler
      */
