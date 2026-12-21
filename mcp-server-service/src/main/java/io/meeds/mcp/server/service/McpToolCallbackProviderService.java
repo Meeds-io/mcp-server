@@ -340,6 +340,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    .username(userIdentity.getUserId())
                                                                    .toolName(toolMethod.getName())
                                                                    .startTime(System.currentTimeMillis())
+                                                                   .agentNameId(getCurrentAgentNameId())
                                                                    .toolInput(toolInput);
       try {
         ActingIdentity actingIdentity = resolveActingIdentity(userIdentity.getUserId());

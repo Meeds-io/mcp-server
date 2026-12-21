@@ -368,6 +368,25 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * A call run under a standing approval is traced with the agent the internal
+   * client named, so that EVA's Activity view names it (EXO-97383).
+   */
+  @Test
+  void call_coveredByGrant_tracesTheAgent() {// NOSONAR
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    request.addHeader(TOOL_CONTEXT_AGENT_NAME_ID_PARAM, "agent-1");
+    McpToolGrant grant = McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.USER).build();
+    when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
+
+    toolCallback.call(TOOL_INPUT);
+
+    verify(mcpToolApprovalService).traceToolExecution(org.mockito.ArgumentMatchers.argThat(execution -> execution != null
+        && execution.getToolExecutionType() == UserToolRequestType.TOOL_EXECUTION_FINISHED
+        && Long.valueOf(7L).equals(execution.getGrantId())
+        && "agent-1".equals(execution.getAgentNameId())));
+  }
+
+  /**
    * A call a standing approval would cover is still prechecked first: a
    * refusing precheck stops it before any grant is looked up or used, and the
    * tool never starts (EXO-93796). Mutant: the precheck moved into the card
