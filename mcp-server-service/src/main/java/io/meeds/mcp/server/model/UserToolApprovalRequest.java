@@ -18,6 +18,8 @@
  */
 package io.meeds.mcp.server.model;
 
+import java.util.Map;
+
 import lombok.Data;
 
 /**
@@ -57,7 +59,7 @@ public class UserToolApprovalRequest {
    * The card as sent to its user's pages, sent again to a page opened later
    * (EXO-97384), or null until sent.
    */
-  private volatile String        publishedMessage;
+  private volatile Map<String, String> publishedParameters;
 
   /**
    * @param username the user the card is shown to

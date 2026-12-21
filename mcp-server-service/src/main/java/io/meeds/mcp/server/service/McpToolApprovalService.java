@@ -41,6 +41,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ON_BEHALF_OF_P
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ORIGIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_OUTPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
@@ -279,8 +280,11 @@ public class McpToolApprovalService {
   /**
    * Sends again the user's cards still waiting in a conversation to the
    * user's pages (EXO-97384): a page opened after a card was raised, from its
-   * notification, never got it. Each card goes as first sent, to its own
-   * user's channel only, and is told to no listener: it is no new card.
+   * notification, never got it. Each card goes as first sent, marked
+   * {@code resent}, to its own user's channel only, and is told to no
+   * listener: it is no new card. A card answered or being answered is not
+   * sent; one answered while it is sent is marked so that a page already
+   * showing its answer keeps it.
    *
    * @param username the user asking, whose own cards only are sent
    * @param conversationId the conversation the page shows
@@ -291,11 +295,16 @@ public class McpToolApprovalService {
       return 0;
     }
     int sent = 0;
-    for (UserToolApprovalRequest approvalRequest : userRequests.values()) {
-      String message = approvalRequest.getPublishedMessage();
-      if (message != null && username.equals(approvalRequest.getUsername())
-          && conversationId.equals(approvalRequest.getConversationId())) {
-        continuationService.sendMessage(username, COMETD_CHANNEL, message);
+    for (Map.Entry<String, UserToolApprovalRequest> entry : userRequests.entrySet()) {
+      UserToolApprovalRequest approvalRequest = entry.getValue();
+      Map<String, String> published = approvalRequest.getPublishedParameters();
+      UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
+      if (published != null && username.equals(approvalRequest.getUsername())
+          && conversationId.equals(approvalRequest.getConversationId())
+          && (approvalAnswer == null || (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed()))) {
+        Map<String, String> parameters = new HashMap<>(published);
+        parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
+        continuationService.sendMessage(username, COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
         sent++;
       }
     }
@@ -573,7 +582,7 @@ public class McpToolApprovalService {
     putActingIdentity(parameters, grantRequest);
     String message = JsonUtils.toJsonString(parameters);
     approvalRequest.setConversationId(conversationId);
-    approvalRequest.setPublishedMessage(message);
+    approvalRequest.setPublishedParameters(new HashMap<>(parameters));
     continuationService.sendMessage(username, COMETD_CHANNEL, message);
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
   }

@@ -212,6 +212,12 @@ public class McpToolUtils {
    */
   public static final String        AI_AGENT_TOOL_TURN_ID_PARAM                   = "turnId";
 
+  /**
+   * Marks an approval card sent again to a page opened after it was raised
+   * (EXO-97384): a page already showing its answer keeps the answer.
+   */
+  public static final String        AI_AGENT_TOOL_RESENT_PARAM                    = "resent";
+
   public static final String        AI_AGENT_TOOL_INPUT_PARAM                     = "toolInput";
 
   public static final String        AI_AGENT_TOOL_OUTPUT_PARAM                    = "toolOutput";

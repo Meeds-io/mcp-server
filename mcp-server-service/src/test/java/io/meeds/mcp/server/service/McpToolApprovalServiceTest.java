@@ -389,10 +389,36 @@ class McpToolApprovalServiceTest {
 
     ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
     verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
-    assertThat(messages.getAllValues().get(1)).isEqualTo(first.getValue());
+    // as first sent, marked as sent again
+    assertThat(first.getValue()).doesNotContain("\"resent\"");
+    assertThat(messages.getAllValues().get(1)).contains("\"resent\":\"true\"")
+                                              .contains("\"id\":\"" + REQUEST_ID + "\"")
+                                              .contains("\"type\":\"APPROVAL_REQUEST\"");
     verify(listenerService, times(1)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), any());
     service.keepOnTimeout(REQUEST_ID, USERNAME);
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
+  }
+
+  /**
+   * A card answered, or being answered, is not waiting any more: it is not
+   * sent again, even while its waiter has not woken yet. Mutant: the answer
+   * check removed.
+   */
+  @Test
+  void anAnsweredOrClaimedCardIsNotSentAgain() {
+    UserToolApprovalRequest answered = putRequestAndAnswer("answered", USERNAME);
+    answered.setConversationId("conv");
+    answered.setPublishedParameters(Map.of("id", "answered"));
+    getAnswers().get("answered").setAnswered(true);
+    UserToolApprovalRequest claimed = putRequestAndAnswer("claimed", USERNAME);
+    claimed.setConversationId("conv");
+    claimed.setPublishedParameters(Map.of("id", "claimed"));
+    getAnswers().get("claimed").setClaimed(true);
+    UserToolApprovalRequest waiting = putRequestAndAnswer("waiting", USERNAME);
+    waiting.setConversationId("conv");
+    waiting.setPublishedParameters(Map.of("id", "waiting"));
+
+    assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
   }
 
   /**
