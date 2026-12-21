@@ -68,8 +68,11 @@ import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.constant.Visibility;
+import io.meeds.mcp.server.tool.model.SpaceJoinRequestModel;
+import io.meeds.mcp.server.tool.model.SpaceJoinRequestsPageModel;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
 import io.meeds.mcp.server.tool.model.SpaceModel;
+import io.meeds.mcp.server.tool.model.SpaceSummaryModel;
 import io.meeds.mcp.server.tool.model.SubSpacesPageModel;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
@@ -91,6 +94,15 @@ public class SpaceMcpTool implements McpToolPlugin {
    * can't make one call read them all.
    */
   static final int                MAX_SCOPED_SUB_SPACES_LOADS = 5;
+
+  /**
+   * The loads a page of the join requests of every managed space makes at
+   * most, each of {@code limit} requests, so a run of requesters whose
+   * profiles can't be shown can't make one call read the whole list.
+   */
+  static final int                MAX_JOIN_REQUESTS_LOADS  = 5;
+
+  private static final String     MSG_JOIN_REQUESTS_SPACE_REQUIRED = "A call limited to a space lists the join requests of that space only: send its space_id.";
 
   private static final String     MSG_SPACE_DOESN_T_EXIST  = "Space with Id '%s' doesn't exist";
 
@@ -585,24 +597,97 @@ public class SpaceMcpTool implements McpToolPlugin {
     return toSpaceModel(spaceService, space, currentUsername);
   }
 
-  public List<UserModel> listSpaceJoinRequests(long spaceId,
-                                               Integer offset,
-                                               Integer limit) throws ObjectNotFoundException {
+  /**
+   * Lists the pending requests to join a space, or, without a space, those of
+   * every space the current user is a manager of, in one call. A page holds
+   * at most {@code limit} requests and may hold fewer while more follow, when
+   * a requester's profile can't be shown: the next page starts at the page's
+   * {@code next_offset}, absent once the list has ended.
+   *
+   * @param spaceId the space, or null for every space the current user is a
+   *          manager of
+   * @param offset the index of the first request, 0 by default
+   * @param limit the most requests, 10 by default and 100 at most
+   * @return the page of requests, each with its space and its requester
+   * @throws ObjectNotFoundException when the space doesn't exist
+   * @throws IllegalStateException when the current user can't manage the
+   *           space, or when a call limited to a space names none
+   */
+  public SpaceJoinRequestsPageModel listSpaceJoinRequests(Long spaceId,
+                                                          Integer offset,
+                                                          Integer limit) throws ObjectNotFoundException {
     String currentUsername = getCurrentUserName();
+    int position = getInteger(offset, DEFAULT_OFFSET);
+    if (position < 0) {
+      throw new IllegalArgumentException("The offset must be zero or more.");
+    }
+    int pageSize = clampLimit(limit, DEFAULT_LIMIT);
+    if (spaceId == null) {
+      if (getScopeSpaceId() != null) {
+        throw new IllegalStateException(MSG_JOIN_REQUESTS_SPACE_REQUIRED);
+      }
+      return listJoinRequestsOfManagedSpaces(currentUsername, position, pageSize);
+    }
     Space space = requireSpace(spaceId);
     if (!spaceService.canManageSpace(space, currentUsername)) {
       throw new IllegalStateException(MSG_SPACE_USER_NOT_ADMIN.formatted(spaceId));
     }
     String[] pendingUsers = space.getPendingUsers();
     if (ArrayUtils.isEmpty(pendingUsers)) {
-      return Collections.emptyList();
+      return new SpaceJoinRequestsPageModel(Collections.emptyList(), null);
     }
-    return Stream.of(pendingUsers)
-                 .skip(getInteger(offset, DEFAULT_OFFSET))
-                 .limit(clampLimit(limit, DEFAULT_LIMIT))
-                 .map(u -> user(u, currentUsername))
-                 .filter(Objects::nonNull)
-                 .toList();
+    SpaceSummaryModel spaceSummary = new SpaceSummaryModel(spaceId, space.getDisplayName());
+    List<SpaceJoinRequestModel> requests = new ArrayList<>();
+    while (position < pendingUsers.length && requests.size() < pageSize) {
+      UserModel requester = user(pendingUsers[position++], currentUsername);
+      if (requester != null) {
+        requests.add(new SpaceJoinRequestModel(spaceSummary, requester));
+      }
+    }
+    return new SpaceJoinRequestsPageModel(requests, position < pendingUsers.length ? position : null);
+  }
+
+  /**
+   * Lists the pending join requests of every space where the current user is
+   * a manager, as social's requests to manage list them, from where the last
+   * page stopped: it loads again until the page holds {@code pageSize}
+   * requests or the list ends, at most {@link #MAX_JOIN_REQUESTS_LOADS} times,
+   * so a page whose requesters can't be shown is not read as the list's end.
+   *
+   * @param currentUsername the user who asks
+   * @param offset the index of the first request
+   * @param pageSize the most requests of the page
+   * @return the page of requests, with the offset the next one starts at
+   */
+  @SneakyThrows
+  private SpaceJoinRequestsPageModel listJoinRequestsOfManagedSpaces(String currentUsername,
+                                                                     int offset,
+                                                                     int pageSize) {
+    ListAccess<Space> requestsListAccess = spaceService.getPendingSpaceRequestsToManage(currentUsername);
+    List<SpaceJoinRequestModel> requests = new ArrayList<>();
+    int position = offset;
+    for (int load = 0; load < MAX_JOIN_REQUESTS_LOADS; load++) {
+      Space[] spaces = requestsListAccess.load(position, pageSize);
+      int loaded = spaces == null ? 0 : spaces.length;
+      int read = 0;
+      while (read < loaded && requests.size() < pageSize) {
+        Space space = spaces[read++];
+        position++;
+        String[] pendingUsers = space.getPendingUsers();
+        UserModel requester = ArrayUtils.isEmpty(pendingUsers) ? null : user(pendingUsers[0], currentUsername);
+        if (requester != null) {
+          requests.add(new SpaceJoinRequestModel(new SpaceSummaryModel(Long.parseLong(space.getId()),
+                                                                       space.getDisplayName()),
+                                                 requester));
+        }
+      }
+      if (loaded < pageSize && read == loaded) {
+        return new SpaceJoinRequestsPageModel(requests, null);
+      } else if (requests.size() == pageSize) {
+        break;
+      }
+    }
+    return new SpaceJoinRequestsPageModel(requests, position);
   }
 
   public void acceptSpaceJoinRequest(long spaceId, String username) throws ObjectNotFoundException {
