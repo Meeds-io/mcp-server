@@ -36,11 +36,13 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -1499,7 +1501,9 @@ public class ActivityMcpTool implements McpToolPlugin {
   /**
    * Searches the activities the current user sees by text, or lists the
    * favorite ones, or, with neither, lists the stream like
-   * {@link #getActivities(Long, Integer, Integer)}.
+   * {@link #getActivities(Long, Integer, Integer)}. A hit that is a comment
+   * is returned as the activity it comments, once, and a hit the user may not
+   * view is left out.
    *
    * @param query      the text to search
    * @param spaceId    restrict to one space, or null for every stream
@@ -1546,12 +1550,38 @@ public class ActivityMcpTool implements McpToolPlugin {
                                                                               activityFilter,
                                                                               getInteger(offset, DEFAULT_OFFSET),
                                                                               clampLimit(limit, DEFAULT_LIMIT));
+    Set<String> returnedIds = new HashSet<>();
     return searchResults.stream()
                         .map(ActivitySearchResult::getId)
                         .map(String::valueOf)
+                        .map(hitId -> getViewableActivityOfSearchHit(hitId, currentUser))
+                        .filter(Objects::nonNull)
+                        .filter(activity -> returnedIds.add(activity.getId()))
                         .map(this::toActivitySummaryModel)
                         .filter(Objects::nonNull)
                         .toList();
+  }
+
+  /**
+   * Reads the activity a search hit stands for, as the current user may see
+   * it. A hit can be a comment: it then stands for the activity it comments,
+   * so that its comment count, its link and its rights are an activity's.
+   *
+   * @param hitId       the id the search returned
+   * @param currentUser the current user's ACL identity
+   * @return the activity, {@code null} when it no longer exists or the user
+   *         may not view it
+   */
+  private ExoSocialActivity getViewableActivityOfSearchHit(String hitId,
+                                                           org.exoplatform.services.security.Identity currentUser) {
+    ExoSocialActivity activity = activityManager.getActivity(hitId);
+    if (activity != null && activity.isComment()) {
+      activity = StringUtils.isBlank(activity.getParentId()) ? null : activityManager.getActivity(activity.getParentId());
+    }
+    if (activity == null || activity.isComment() || !activityManager.isActivityViewable(activity, currentUser)) {
+      return null;
+    }
+    return activity;
   }
 
   private void buildActivityParamsFromEntity(ExoSocialActivity activity, Map<String, ?> templateParams) {

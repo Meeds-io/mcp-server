@@ -177,7 +177,7 @@ public class ActivityToolUtils {
                              activity.getMetadataObjectType(),
                              activity.getMetadataObjectId(),
                              activity.getNumberOfLikes(),
-                             activityManager.getNumberOfAllComments(activityId),
+                             activityManager.getNumberOfAllComments(String.valueOf(parseActivityId(activityId))),
                              CollectionUtils.size(activity.getShareActions()),
                              ArrayUtils.contains(activity.getLikeIdentityIds(), currentUserIdentity.getId()),
                              ArrayUtils.contains(activity.getCommentedIds(), currentUserIdentity.getId()),
@@ -374,6 +374,15 @@ public class ActivityToolUtils {
     return null;
   }
 
+  /**
+   * Reads the numeric id of an activity or of a comment. A comment's id
+   * carries a {@code comment} prefix that the storage cannot parse, so a
+   * count or a lookup by number is asked with the number alone; asked so for
+   * a comment, the count of all comments is the number of its replies.
+   *
+   * @param commentId an activity id, or a comment id with its prefix
+   * @return the numeric id
+   */
   private static long parseActivityId(String commentId) {
     return Long.parseLong(commentId.replace(COMMENT_TEMPLATE_PARAM, ""));
   }
