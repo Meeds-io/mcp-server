@@ -19,9 +19,10 @@
 package io.meeds.mcp.server.model;
 
 /**
- * A tool call the server's approval gate refuses because nobody can approve
- * it, for an agent account acting as itself: traced as denied, not as an
- * error, and still an {@link IllegalStateException} for every caller.
+ * A tool call the server's approval gate refuses: because nobody can approve
+ * it, for an agent account acting as itself, or because the user it runs as
+ * set the tool to « Never ». Traced as denied, not as an error, and still an
+ * {@link IllegalStateException} for every caller.
  */
 public class UserToolRefusedException extends IllegalStateException {
 
