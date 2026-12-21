@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -363,6 +364,60 @@ class McpToolApprovalServiceTest {
     assertThat(service.keepOnTimeout("unknown", USERNAME)).isFalse();
     assertThat(service.keepOnTimeout(REQUEST_ID, null)).isFalse();
     assertThat(getRequests().get(REQUEST_ID).isKeepOnTimeout()).isFalse();
+  }
+
+  /**
+   * A page opened after a card was raised (from its notification) gets the
+   * cards still waiting in its conversation (EXO-97384): sent again to the
+   * user's pages only, as first sent, and told to no listener, which would
+   * take it for a new card.
+   */
+  @Test
+  @SneakyThrows
+  void aWaitingCardIsSentAgainToItsUsersPages() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    ArgumentCaptor<String> first = ArgumentCaptor.forClass(String.class);
+    // the card is registered before it is sent
+    verify(continuationService, timeout(2000)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), first.capture());
+
+    assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
+
+    ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
+    assertThat(messages.getAllValues().get(1)).isEqualTo(first.getValue());
+    verify(listenerService, times(1)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), any());
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
+  }
+
+  /**
+   * Another user's card, a card of another conversation, or none is sent
+   * again to nobody. Mutant: the owner or the conversation check removed.
+   */
+  @Test
+  @SneakyThrows
+  void onlyTheUsersOwnCardsOfThatConversationAreSentAgain() {
+    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
+                                                                                                    "conv",
+                                                                                                    "tool",
+                                                                                                    "{}",
+                                                                                                    USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    verify(continuationService, timeout(2000)).sendMessage(any(), eq(COMETD_CHANNEL), any());
+
+    assertThat(service.resendWaitingCards("otherUser", "conv")).isZero();
+    assertThat(service.resendWaitingCards(USERNAME, "other-conv")).isZero();
+    assertThat(service.resendWaitingCards(USERNAME, null)).isZero();
+    assertThat(service.resendWaitingCards(null, "conv")).isZero();
+
+    verify(continuationService, times(1)).sendMessage(any(), eq(COMETD_CHANNEL), any());
+    service.keepOnTimeout(REQUEST_ID, USERNAME);
+    assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
   @Test

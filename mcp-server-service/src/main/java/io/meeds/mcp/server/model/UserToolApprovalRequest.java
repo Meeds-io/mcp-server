@@ -48,6 +48,18 @@ public class UserToolApprovalRequest {
   private volatile boolean       keepOnTimeout;
 
   /**
+   * The conversation the card was raised in, the one its page shows
+   * (EXO-97384).
+   */
+  private String                 conversationId;
+
+  /**
+   * The card as sent to its user's pages, sent again to a page opened later
+   * (EXO-97384), or null until sent.
+   */
+  private volatile String        publishedMessage;
+
+  /**
    * @param username the user the card is shown to
    */
   public UserToolApprovalRequest(String username) {

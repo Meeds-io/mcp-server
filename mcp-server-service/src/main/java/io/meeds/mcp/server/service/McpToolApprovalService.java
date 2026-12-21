@@ -277,6 +277,32 @@ public class McpToolApprovalService {
   }
 
   /**
+   * Sends again the user's cards still waiting in a conversation to the
+   * user's pages (EXO-97384): a page opened after a card was raised, from its
+   * notification, never got it. Each card goes as first sent, to its own
+   * user's channel only, and is told to no listener: it is no new card.
+   *
+   * @param username the user asking, whose own cards only are sent
+   * @param conversationId the conversation the page shows
+   * @return how many cards were sent again
+   */
+  public int resendWaitingCards(String username, String conversationId) {
+    if (username == null || conversationId == null) {
+      return 0;
+    }
+    int sent = 0;
+    for (UserToolApprovalRequest approvalRequest : userRequests.values()) {
+      String message = approvalRequest.getPublishedMessage();
+      if (message != null && username.equals(approvalRequest.getUsername())
+          && conversationId.equals(approvalRequest.getConversationId())) {
+        continuationService.sendMessage(username, COMETD_CHANNEL, message);
+        sent++;
+      }
+    }
+    return sent;
+  }
+
+  /**
    * Marks a pending card of the user as kept for later once its wait ends,
    * instead of timing out (EXO-97384): the user is away, told by a
    * notification, and finds the call waiting in their alerts whenever they
@@ -545,9 +571,10 @@ public class McpToolApprovalService {
       parameters.put(AI_AGENT_TOOL_GRANT_CONSTRAINT_VALUE_PARAM, offeredConstraint.value());
     }
     putActingIdentity(parameters, grantRequest);
-    continuationService.sendMessage(username,
-                                    COMETD_CHANNEL,
-                                    JsonUtils.toJsonString(parameters));
+    String message = JsonUtils.toJsonString(parameters);
+    approvalRequest.setConversationId(conversationId);
+    approvalRequest.setPublishedMessage(message);
+    continuationService.sendMessage(username, COMETD_CHANNEL, message);
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
   }
 
