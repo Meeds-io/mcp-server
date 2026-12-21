@@ -76,7 +76,9 @@ public class McpToolListingCache {
   /**
    * @param authentication the caller's authentication, carrying the token's
    *                       scopes as {@code SCOPE_*} authorities
-   * @return the tools the caller's scopes allow, but the ones switched off
+   * @return the tools the caller's scopes allow, but the ones switched off;
+   *         no user's « Never » tools are left out (EXO-97382): a listing
+   *         for a user goes through {@link #list(Authentication, String)}
    */
   public Mono<McpSchema.ListToolsResult> list(Authentication authentication) {
     return list(authentication, null);

@@ -350,9 +350,11 @@ public class McpServerToolService {
   /**
    * The names of the tools a user set to « Never », as
    * {@link #getNeverToolNames(String)} reads them, for a caller that must not
-   * present a failed read as the user's choice: the settings list, and the
-   * line telling the model what the user turned off (EXO-97382). The offer and
-   * the call gate keep failing closed through the other reads.
+   * present a failed read as the user's choice (EXO-97382): the settings list,
+   * the line telling the model what the user turned off, and the call gates,
+   * which refuse the call on its exception with a reply that names no choice.
+   * The offer fails closed through {@link #getNeverToolNames(String)} and
+   * {@link #isToolNeverFor(String, String)}.
    *
    * @param username the user, may be null
    * @return the tool names, empty for no user
