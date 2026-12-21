@@ -75,8 +75,11 @@ public class UserToolExecution {
   private String              origin;
 
   /**
-   * The agent the internal client ran the call for, or null when none named
-   * one: EVA's Activity view shows it (EXO-97383).
+   * The internal client's agent header, or null when it sent none: the agent
+   * the call ran for, or the grant scope of a scheduled run
+   * ({@code schedule:<id>}) or of a digital worker
+   * ({@code agent-user:<login>:space:<id>}), which is no agent. EVA's Activity
+   * view reads it (EXO-97383).
    */
   private String              agentNameId;
 
