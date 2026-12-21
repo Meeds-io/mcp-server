@@ -2161,13 +2161,13 @@
       "name": "list_space_join_requests",
       "icon": "fa-users",
       "title": "List pending join requests",
-      "description": "List the users who have requested to join a space and are awaiting validation. The current user must be a manager of the space.",
+      "description": "List the pending requests to join spaces, each with its space and the user who asks. Without space_id, one call lists the requests of every space where the current user is a manager: call it once rather than once per space. With space_id, it lists that space's requests, and the current user must be able to manage that space. A page may hold fewer requests than limit while more follow: when the answer has next_offset, read the next page from that offset; its absence means the list has ended.",
       "input_schema": {
         "type": "object",
         "properties": {
           "space_id": {
             "type": "integer",
-            "description": "Identifier of the space"
+            "description": "Identifier of the space; omit it to list the requests of every space you manage"
           },
           "offset": {
             "type": "integer",
@@ -2177,10 +2177,7 @@
             "type": "integer",
             "description": "Limit of requests to retrieve (max 100)"
           }
-        },
-        "required": [
-          "space_id"
-        ]
+        }
       },
       "annotations": {
         "readOnlyHint": true,
