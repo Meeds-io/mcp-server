@@ -21,6 +21,7 @@ package io.meeds.mcp.server.tool;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,6 +32,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -40,6 +43,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,10 +65,13 @@ import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.profileproperty.ProfilePropertyService;
+import org.exoplatform.social.core.space.SpaceException;
+import org.exoplatform.social.core.space.SpaceException.Code;
 import org.exoplatform.social.core.space.SpaceUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.constant.SpaceRole;
 import io.meeds.mcp.server.tool.model.SpaceMemberModel;
@@ -503,7 +510,7 @@ class SpaceMcpToolAclTest {
     when(spaceService.canManageSpace(space, USERNAME)).thenReturn(true);
     when(spaceService.canDeleteSpace(space, USERNAME)).thenReturn(false);
 
-    assertThrows(IllegalStateException.class, () -> spaceMcpTool.deleteSpace(SPACE_ID));
+    assertThrows(ToolRefusalException.class, () -> spaceMcpTool.deleteSpace(SPACE_ID));
 
     verify(spaceService, never()).deleteSpace(any(Space.class));
   }
@@ -530,7 +537,7 @@ class SpaceMcpToolAclTest {
     allowManagement();
     when(spaceService.isOnlyManager(space, "mary")).thenReturn(true);
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("@mary")));
 
     verify(spaceService, never()).removeMember(any(Space.class), any());
@@ -544,7 +551,7 @@ class SpaceMcpToolAclTest {
     allowManagement();
     when(spaceService.isOnlyManager(space, "mary")).thenReturn(true);
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("paul", "mary")));
 
     verify(spaceService, never()).removeMember(any(Space.class), any());
@@ -560,7 +567,7 @@ class SpaceMcpToolAclTest {
     allowManagement();
     space.setManagers(new String[] { "paul", "mary" });
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("@paul", "mary")));
 
     verify(spaceService, never()).removeMember(any(Space.class), any());
@@ -586,7 +593,7 @@ class SpaceMcpToolAclTest {
       return managers != null && managers.length == 1 && managers[0].equals(invocation.getArgument(1));
     });
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("paul", "mary")));
 
     verify(spaceService).removeMember(any(Space.class), eq("paul"));
@@ -604,7 +611,7 @@ class SpaceMcpToolAclTest {
     space.setManagers(new String[] { "paul", "mary" });
     when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space, null);
 
-    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+    ToolRefusalException refusal = assertThrows(ToolRefusalException.class,
                                                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("paul")));
 
     assertEquals(String.format("Space with Id '%s' doesn't exist", SPACE_ID), refusal.getMessage());
@@ -668,7 +675,7 @@ class SpaceMcpToolAclTest {
     when(spaceService.isMember(space, "mary")).thenReturn(true);
     when(spaceService.isOnlyManager(space, "mary")).thenReturn(true);
 
-    assertThrows(IllegalStateException.class,
+    assertThrows(ToolRefusalException.class,
                  () -> spaceMcpTool.removeUserRoleInSpace(SPACE_ID, "mary", SpaceRole.MANAGER));
 
     verify(spaceService, never()).setManager(any(Space.class), any(), anyBoolean());
@@ -737,6 +744,83 @@ class SpaceMcpToolAclTest {
                  () -> spaceMcpTool.updateSpaceSettings(SPACE_ID, "New name", null, null, null));
 
     assertEquals(USERNAME, updated.getValue().getEditor());
+  }
+
+  /**
+   * What the space service refuses to create is a refusal that names the
+   * argument to change, and a failure of its storage stays a failure. Mutants:
+   * one code left as it is; the storage failure told as a refusal.
+   */
+  @Test
+  void createSpaceTranslatesTheRefusalsOfTheSpaceService() throws Exception {
+    Map<Code, String> arguments = Map.of(Code.INVALID_SPACE_NAME, "'name'",
+                                         Code.UNKNOWN_SPACE_TEMPLATE, "'space_template_id'",
+                                         Code.SPACE_PERMISSION, "'space_template_id'",
+                                         Code.SUBSPACES_LIMIT_REACHED, "'parent_space_id'",
+                                         Code.SUBSPACES_PERMISSIONS, "'parent_space_id'");
+    for (Map.Entry<Code, String> argument : arguments.entrySet()) {
+      doThrow(new SpaceException(argument.getKey(), "refused")).when(spaceService).createSpace(any(Space.class), any(), any());
+
+      ToolRefusalException refusal = assertThrows(ToolRefusalException.class, this::createSpace);
+
+      assertTrue(refusal.getMessage().contains(argument.getValue()), refusal.getMessage());
+    }
+    SpaceException failure = new SpaceException(Code.ERROR_DATASTORE, "database down");
+    doThrow(failure).when(spaceService).createSpace(any(Space.class), any(), any());
+
+    assertSame(failure, assertThrows(SpaceException.class, this::createSpace));
+  }
+
+  /**
+   * A member bound to the space through a group can't leave it nor be removed
+   * from it, which is a refusal, while another failure of the space service
+   * stays a failure. The users removed before them are told. Mutants: the
+   * refusal not translated; the users removed left out; every
+   * IllegalStateException told as that refusal.
+   */
+  @Test
+  void removingABoundMemberIsRefused() {
+    allowManagement();
+    when(spaceService.isMember(space, USERNAME)).thenReturn(true);
+    doThrow(new IllegalStateException("space.cantLeaveBoundSpace")).when(spaceService).removeMember(any(Space.class), anyString());
+
+    assertTrue(assertThrows(ToolRefusalException.class, () -> spaceMcpTool.leaveSpace(SPACE_ID)).getMessage().contains("group"));
+    assertTrue(assertThrows(ToolRefusalException.class, () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("mary"))).getMessage()
+                                                                                                                         .contains("'mary'"));
+
+    doNothing().when(spaceService).removeMember(any(Space.class), eq("paul"));
+    String refusal = assertThrows(ToolRefusalException.class,
+                                  () -> spaceMcpTool.removeUsersFromSpace(SPACE_ID, List.of("paul", "mary"))).getMessage();
+    assertTrue(refusal.endsWith("before this user: paul."), refusal);
+
+    IllegalStateException failure = new IllegalStateException("database down");
+    doThrow(failure).when(spaceService).removeMember(any(Space.class), anyString());
+
+    assertSame(failure, assertThrows(IllegalStateException.class, () -> spaceMcpTool.leaveSpace(SPACE_ID)));
+  }
+
+  /**
+   * A space is not renamed to a name its creation would refuse, the bounds
+   * included. Mutants: the check left out; one of its bounds moved.
+   */
+  @Test
+  void updateSpaceSettingsRefusesAnInvalidName() {
+    allowManagement();
+    when(spaceService.updateSpace(any(Space.class))).thenThrow(new IllegalStateException("stop"));
+
+    for (String name : List.of("ab", "a".repeat(201))) {
+      assertThrows(ToolRefusalException.class, () -> spaceMcpTool.updateSpaceSettings(SPACE_ID, name, null, null, null));
+    }
+    verify(spaceService, never()).updateSpace(any(Space.class));
+    for (String name : List.of("abc", "a".repeat(200))) {
+      IllegalStateException reached = assertThrows(IllegalStateException.class,
+                                                   () -> spaceMcpTool.updateSpaceSettings(SPACE_ID, name, null, null, null));
+      assertEquals("stop", reached.getMessage());
+    }
+  }
+
+  private SpaceModel createSpace() throws SpaceException {
+    return spaceMcpTool.createSpace(1L, "Team", null, null, null, List.of(), null);
   }
 
   /**

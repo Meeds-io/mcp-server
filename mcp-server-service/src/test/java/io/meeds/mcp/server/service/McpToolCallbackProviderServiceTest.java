@@ -36,11 +36,14 @@ import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_USER_NAME_PARAM
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
@@ -64,6 +67,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationContext;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -77,6 +81,7 @@ import org.springframework.security.oauth2.server.resource.authentication.Bearer
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.portal.config.UserACL;
 
 import ch.qos.logback.classic.Level;
@@ -99,10 +104,13 @@ import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
+import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.plugin.SpaceScopeResolver;
 
 import io.modelcontextprotocol.spec.McpSchema.ToolAnnotations;
+import lombok.SneakyThrows;
+import tools.jackson.core.JacksonException;
 
 /**
  * Pins how {@code MethodToolCallbackWrapper} resolves the chat conversation
@@ -226,9 +234,20 @@ class McpToolCallbackProviderServiceTest {
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
   }
 
+  /**
+   * No conversation to ask in is a refusal, logged at DEBUG only and still
+   * traced as an error. Mutant: logged at ERROR.
+   */
   @Test
   void call_approvalGatedTool_failsFastWithoutConversation() {// NOSONAR
-    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+    ListAppender<ILoggingEvent> logged = captureLogs();
+    IllegalStateException e;
+    try {
+      e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
+    assertEquals(List.of(Level.DEBUG), levels(logged));
 
     assertTrue(e.getMessage().contains(TOOL_METHOD), e.getMessage());
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
@@ -702,7 +721,14 @@ class McpToolCallbackProviderServiceTest {
     MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
     addAgentAccountHeaders(request);
 
-    UserToolRefusedException e = assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+    ListAppender<ILoggingEvent> logged = captureLogs();
+    UserToolRefusedException e;
+    try {
+      e = assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
+    assertEquals(List.of(Level.DEBUG), levels(logged));
 
     assertTrue(e.getMessage().contains("nobody"), e.getMessage());
     verify(mcpToolGrantService).findApplicableGrant(any(), any());
@@ -919,7 +945,7 @@ class McpToolCallbackProviderServiceTest {
 
   /**
    * A denied call carrying a 2 MB image writes no image to the log, and the
-   * user's denial isn't logged at WARN or above. Mutants: the input logged
+   * user's denial is one DEBUG entry. Mutants: the input logged
    * as received; the denial logged at WARN.
    */
   @Test
@@ -936,17 +962,17 @@ class McpToolCallbackProviderServiceTest {
       releaseLogs(logged);
     }
 
-    assertFalse(logged.list.isEmpty());
-    assertTrue(logged.list.stream().noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN)), logged.list::toString);
+    assertEquals(List.of(Level.DEBUG), levels(logged));
     assertTrue(logged.list.stream().noneMatch(event -> event.getFormattedMessage().contains("BBBB")), "image logged");
     assertTrue(logged.list.stream().anyMatch(event -> event.getFormattedMessage().contains("[image, ")), logged.list::toString);
   }
 
   /**
-   * A failing call carrying a 2 MB image logs no image at WARN nor ERROR, and
-   * the explanation sent to the model carries the placeholder instead of it.
-   * Mutants: the input unredacted in the explanation; in the WARN; in the
-   * ERROR.
+   * A failing call carrying a 2 MB image is one ERROR that logs no image, and
+   * the explanation sent to the model carries the placeholder instead of it,
+   * and blames no input type. Mutants: the input unredacted in the
+   * explanation; in the ERROR; the failure logged twice; the input types
+   * blamed for a tool that ran.
    */
   @Test
   void call_failingImageCall_explainsAndLogsWithoutTheImage() {// NOSONAR
@@ -965,9 +991,182 @@ class McpToolCallbackProviderServiceTest {
 
     assertTrue(e.getMessage().contains("[image, "), e.getMessage());
     assertFalse(e.getMessage().contains("CCCC"), "image in the explanation");
-    assertTrue(logged.list.stream().anyMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR)));
-    assertTrue(logged.list.stream().anyMatch(event -> event.getLevel() == Level.WARN));
+    assertFalse(e.getMessage().contains("input types"), e.getMessage());
+    assertTrue(e.getMessage().startsWith("Error calling Tool '"), e.getMessage());
+    assertEquals(List.of(Level.ERROR), levels(logged));
     assertTrue(logged.list.stream().noneMatch(event -> event.getFormattedMessage().contains("CCCC")), "image logged");
+  }
+
+  /**
+   * What is not found or not allowed is a normal answer, logged at DEBUG only,
+   * and the model reads the tool's own message. Mutants: logged at WARN or
+   * ERROR; one of the two types left out.
+   */
+  @Test
+  void call_notFoundOrNotAllowed_isNotLoggedAsAnIncident() {// NOSONAR
+    for (Exception refusal : List.of(new ObjectNotFoundException("Note 5 not found"),
+                                     new IllegalAccessException("Note 5 is not yours"))) {
+      ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+      Exception e = callFailingWith(refusal, logged);
+
+      assertSame(refusal, e);
+      assertEquals(List.of(Level.DEBUG), levels(logged));
+    }
+  }
+
+  /**
+   * A tool behind a class proxy, as the ones of the other addons, that throws
+   * a refusal it doesn't declare: the caller gets the refusal itself, the trace
+   * its message, and it is one DEBUG entry. Mutant: the proxy's wrapper kept.
+   */
+  @Test
+  void call_undeclaredRefusalOfAProxiedTool_isReadAsTheRefusal() {// NOSONAR
+    ObjectNotFoundException refusal = new ObjectNotFoundException("Article 5 not found");
+    ProxyFactory proxyFactory = new ProxyFactory(new UndeclaringUploadToolPlugin(refusal));
+    proxyFactory.setProxyTargetClass(true);
+    ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+    Exception e = callFailing((McpToolPlugin) proxyFactory.getProxy(), logged);
+
+    assertSame(refusal, e);
+    assertEquals(List.of(Level.DEBUG), levels(logged));
+    verify(mcpToolApprovalService).traceToolExecution(argThat(execution -> execution != null
+                                                                           && "Error: Article 5 not found".equals(execution.getToolOutput())));
+  }
+
+  /**
+   * An approval nobody answered in time is one DEBUG entry. Mutant: the
+   * timeout left out of the refusals.
+   */
+  @Test
+  void call_approvalTimedOut_isNotLoggedAsAnIncident() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    UserToolTimeoutException timeout = new UserToolTimeoutException("No answer in time");
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenThrow(timeout);
+    ListAppender<ILoggingEvent> logged = captureLogs();
+
+    try {
+      assertSame(timeout, assertThrows(UserToolTimeoutException.class, () -> toolCallback.call(TOOL_INPUT)));
+    } finally {
+      releaseLogs(logged);
+    }
+
+    assertEquals(List.of(Level.DEBUG), levels(logged));
+  }
+
+  /**
+   * An invalid argument is one WARN with its cause. Mutants: logged at ERROR;
+   * logged at DEBUG; the cause left out.
+   */
+  @Test
+  void call_invalidArgument_isOneWarningWithItsCause() {// NOSONAR
+    ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+    Exception e = callFailingWith(new IllegalArgumentException("Task 7 is not assigned to bob"), logged);
+
+    assertEquals("Task 7 is not assigned to bob", e.getMessage());
+    assertEquals(List.of(Level.WARN), levels(logged));
+    assertEquals("Task 7 is not assigned to bob", logged.list.getFirst().getThrowableProxy().getMessage());
+  }
+
+  /**
+   * A failure the tool reports is one ERROR with its cause. Mutants: logged
+   * twice; logged at WARN.
+   */
+  @Test
+  void call_toolFailure_isOneErrorWithItsCause() {// NOSONAR
+    ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+    callFailingWith(new IllegalStateException("Mail server unreachable"), logged);
+
+    assertEquals(List.of(Level.ERROR), levels(logged));
+    assertEquals("Mail server unreachable", logged.list.getFirst().getThrowableProxy().getMessage());
+  }
+
+  /**
+   * A failure around the tool run, as reading the user's identity, is logged
+   * too. Mutant: only the failures of the tool run logged.
+   */
+  @Test
+  void call_failureOutOfTheToolRun_isOneError() {// NOSONAR
+    when(userAcl.getUserIdentity(USERNAME)).thenThrow(new UnsupportedOperationException("identity unavailable"));
+    ListAppender<ILoggingEvent> logged = captureLogs();
+
+    try {
+      assertThrows(UnsupportedOperationException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
+
+    assertEquals(List.of(Level.ERROR), levels(logged));
+  }
+
+  /**
+   * An argument the tool can't be called with keeps the hint on the input
+   * types, and is one WARN. Mutants: the hint dropped for every failure; the
+   * call logged as a failure.
+   */
+  @Test
+  void call_argumentOfAnotherType_explainsTheInputTypes() {// NOSONAR
+    ToolCallback uploadCallback = uploadCallback(new TypedUploadToolPlugin());
+    when(mcpServerToolService.isRequireApproval(eq("upload"), any())).thenReturn(false);
+
+    ListAppender<ILoggingEvent> logged = captureLogs();
+
+    IllegalArgumentException e;
+    try {
+      e = assertThrows(IllegalArgumentException.class, () -> uploadCallback.call("{\"image\":\"not an object\"}"));
+    } finally {
+      releaseLogs(logged);
+    }
+
+    assertEquals(List.of(Level.WARN), levels(logged));
+    assertTrue(e.getMessage().contains("Please check the allowed Tool input types"), e.getMessage());
+  }
+
+  /**
+   * A tool that ran and whose result can't be written blames no input type.
+   * Mutant: the hint kept for every Jackson exception.
+   */
+  @Test
+  void call_resultThatCannotBeWritten_blamesNoInputType() {// NOSONAR
+    ToolCallback uploadCallback = uploadCallback(new UnwritableResultToolPlugin());
+    when(mcpServerToolService.isRequireApproval(eq("upload"), any())).thenReturn(false);
+
+    IllegalStateException e = assertThrows(IllegalStateException.class, () -> uploadCallback.call("{\"image_base64\":\"AA\"}"));
+
+    assertFalse(e.getMessage().contains("input types"), e.getMessage());
+    assertInstanceOf(JacksonException.class, e.getCause());
+  }
+
+  /**
+   * Calls a tool that fails.
+   *
+   * @param failure what the tool throws
+   * @param logged  receives what the service logs
+   * @return what the caller gets
+   */
+  private Exception callFailingWith(Exception failure, ListAppender<ILoggingEvent> logged) {
+    return callFailing(new ThrowingUploadToolPlugin(failure), logged);
+  }
+
+  private Exception callFailing(McpToolPlugin plugin, ListAppender<ILoggingEvent> logged) {
+    ToolCallback uploadCallback = uploadCallback(plugin);
+    when(mcpServerToolService.isRequireApproval(eq("upload"), any())).thenReturn(false);
+    // A call clears the current user when it ends
+    ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
+    ListAppender<ILoggingEvent> captured = captureLogs();
+    try {
+      return assertThrows(Exception.class, () -> uploadCallback.call("{\"image_base64\":\"AA\"}"));
+    } finally {
+      releaseLogs(captured);
+      logged.list.addAll(captured.list);
+    }
+  }
+
+  private List<Level> levels(ListAppender<ILoggingEvent> logged) {
+    return logged.list.stream().map(ILoggingEvent::getLevel).toList();
   }
 
   /**
@@ -1033,20 +1232,16 @@ class McpToolCallbackProviderServiceTest {
     MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
     addIdentityHeaders(request, USERNAME, "USER", USERNAME, null, USERNAME, "[\"COMPLETION\"]", "MENTION", "COMPLETION");
     request.addHeader(TOOL_CONTEXT_SPACE_SCOPE_PARAM, "12");
-    Logger logger = (Logger) LoggerFactory.getLogger(McpToolCallbackProviderService.class);
-    ListAppender<ILoggingEvent> logged = new ListAppender<>();
-    logged.start();
-    logger.addAppender(logged);
+    ListAppender<ILoggingEvent> logged = captureLogs();
 
     SpaceScopeRefusedException e;
     try {
       e = assertThrows(SpaceScopeRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
     } finally {
-      logger.detachAppender(logged);
+      releaseLogs(logged);
     }
 
-    assertTrue(logged.list.stream().noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN)), logged.list::toString);
-
+    assertEquals(List.of(Level.DEBUG), levels(logged));
     assertTrue(e.getMessage().contains("space with id 12"), e.getMessage());
     verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_OUT_OF_SCOPE));
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
@@ -1212,6 +1407,62 @@ class McpToolCallbackProviderServiceTest {
 
     public String upload(String imageBase64) {
       throw new UnsupportedOperationException("upload failed");
+    }
+
+  }
+
+  public static class ThrowingUploadToolPlugin implements McpToolPlugin {
+
+    private final Exception failure;
+
+    public ThrowingUploadToolPlugin(Exception failure) {
+      this.failure = failure;
+    }
+
+    public String upload(String imageBase64) throws Exception {
+      throw failure;
+    }
+
+  }
+
+  public static class UndeclaringUploadToolPlugin implements McpToolPlugin {
+
+    private final Exception failure;
+
+    public UndeclaringUploadToolPlugin(Exception failure) {
+      this.failure = failure;
+    }
+
+    @SneakyThrows
+    public String upload(String imageBase64) {
+      throw failure;
+    }
+
+  }
+
+  public static class UnwritableResultToolPlugin implements McpToolPlugin {
+
+    public Result upload(String imageBase64) {
+      return new Result();
+    }
+
+    public static class Result {
+
+      public String getName() {
+        throw new UnsupportedOperationException("not readable");
+      }
+
+    }
+
+  }
+
+  public static class TypedUploadToolPlugin implements McpToolPlugin {
+
+    public String upload(Image image) {
+      return image.name();
+    }
+
+    public record Image(String name) {
     }
 
   }
