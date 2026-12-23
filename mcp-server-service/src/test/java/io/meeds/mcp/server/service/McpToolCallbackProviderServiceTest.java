@@ -785,7 +785,8 @@ class McpToolCallbackProviderServiceTest {
   /**
    * A card kept for later ends the call with {@link UserToolKeptException}:
    * the tool never runs, and the call is traced as kept, never as denied or
-   * timed out, so the chat does not read it as the user's refusal.
+   * timed out, so the chat does not read it as the user's refusal. It is one
+   * DEBUG entry. Mutant: the kept card left out of the refusals.
    */
   @Test
   void call_cardKeptForLater_isTracedAsKeptAndNotRun() {// NOSONAR
@@ -793,9 +794,17 @@ class McpToolCallbackProviderServiceTest {
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
                                                                                                                   .thenThrow(new UserToolKeptException(McpToolApprovalService.KEPT_RESULT));
 
-    UserToolKeptException e = assertThrows(UserToolKeptException.class, () -> toolCallback.call(TOOL_INPUT));
+    ListAppender<ILoggingEvent> logged = captureLogs();
+
+    UserToolKeptException e;
+    try {
+      e = assertThrows(UserToolKeptException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
 
     assertEquals(McpToolApprovalService.KEPT_RESULT, e.getMessage());
+    assertEquals(List.of(Level.DEBUG), levels(logged));
     verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_KEPT));
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_TIMEOUT));
