@@ -276,7 +276,8 @@ class McpToolCallbackProviderServiceTest {
   /**
    * A call its add-on's precheck refuses shows no card and doesn't run: the
    * model reads the precheck's own message, and the call is traced as the
-   * tool's refusal, never as an approval request (EXO-93796).
+   * tool's refusal, never as an approval request (EXO-93796), and logged as one
+   * DEBUG entry. Mutant: the precheck's refusal left out of the refusals.
    */
   @Test
   void call_precheckRefusal_showsNoCardAndDoesNotRun() {// NOSONAR
@@ -286,10 +287,17 @@ class McpToolCallbackProviderServiceTest {
     doThrow(new IllegalArgumentException("forms.plan.mismatch: preview it first")).when(precheck)
                                                                                  .check(eq(TOOL_METHOD), any(), eq(USERNAME));
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+    ListAppender<ILoggingEvent> logged = captureLogs();
 
-    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(TOOL_INPUT));
+    IllegalArgumentException e;
+    try {
+      e = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(TOOL_INPUT));
+    } finally {
+      releaseLogs(logged);
+    }
 
     assertEquals("forms.plan.mismatch: preview it first", e.getMessage());
+    assertEquals(List.of(Level.DEBUG), levels(logged));
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_REQUEST));
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
