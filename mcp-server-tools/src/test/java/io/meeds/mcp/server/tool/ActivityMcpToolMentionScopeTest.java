@@ -31,6 +31,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -421,4 +423,81 @@ class ActivityMcpToolMentionScopeTest {
     }
   }
 
+  /**
+   * An edit of a call limited to a space may keep the mention of an outsider
+   * the stored text already names, and adds none: a second outsider is
+   * refused, and so is one whose link is in the stored text while Social
+   * saved no mention of them, or who is only mentioned in the comments.
+   * Mutants: either half of the « already mentioned » test removed, the
+   * stored text read from the call.
+   */
+  @Test
+  void anEditOfACallLimitedToASpaceKeepsAnOutsiderAlreadyMentioned() throws Exception {
+    ExoSocialActivity comment = mock(ExoSocialActivity.class);
+    when(comment.getParentId()).thenReturn(String.valueOf(ACTIVITY_ID));
+    when(activityManager.getActivity("40")).thenReturn(comment);
+    for (String login : new String[] { "john", "sam" }) {
+      Identity identity = mock(Identity.class);
+      when(identity.getId()).thenReturn(login + "Id");
+      when(identityManager.getOrCreateUserIdentity(login)).thenReturn(identity);
+    }
+    scopeSpaceId = SCOPE_SPACE_ID;
+
+    for (ExoSocialActivity stored : List.of(activity, comment)) {
+      when(stored.getTitle()).thenReturn("<p>Ask " + profileLink("john") + "</p>");
+      when(stored.getMentionedIds()).thenReturn(new String[] { "johnId", "samId" });
+    }
+    updateActivityIgnoringTheAnswer("Now ask @john");
+    updateCommentIgnoringTheAnswer(40L, "Now ask " + profileLink("john"));
+    verify(activityManager, times(1)).updateActivity(activity, true);
+    verify(activityManager, times(1)).updateActivity(comment, true);
+
+    assertThrows(IllegalAccessException.class, () -> tool.updateActivity(ACTIVITY_ID, "Ask @john and @sam", null));
+    assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Ask @john and " + profileLink("sam")));
+
+    when(activity.getMentionedIds()).thenReturn(new String[] { "samId" });
+    when(comment.getMentionedIds()).thenReturn(null);
+    assertThrows(IllegalAccessException.class, () -> tool.updateActivity(ACTIVITY_ID, "Now ask @john", null));
+    assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Now ask @john"));
+    verify(activityManager, times(1)).updateActivity(activity, true);
+    verify(activityManager, times(1)).updateActivity(comment, true);
+  }
+
+  /**
+   * A new post or comment naming an outsider by the link of a mention is
+   * refused as one naming them with {@code @} is.
+   */
+  @Test
+  void theLinkOfAnOutsiderIsCheckedAsAMention() {
+    scopeSpaceId = SCOPE_SPACE_ID;
+
+    assertThrows(IllegalAccessException.class, () -> tool.createActivity(POST_SPACE_ID, "Ask " + profileLink("john"), null));
+    assertThrows(IllegalAccessException.class,
+                 () -> tool.createActivityComment(MISSING_ACTIVITY, "Ask " + profileLink("john"), null));
+  }
+
+  /**
+   * @param login a user
+   * @return the link their mention is read as
+   */
+  private static String profileLink(String login) {
+    return "<a class=\"user-suggester\" href=\"/portal/dw/profile/" + login + "\">" + login + "</a>";
+  }
+
+  /**
+   * Runs {@code update_activity} up to its save, as
+   * {@link #updateCommentIgnoringTheAnswer} does.
+   *
+   * @param text the new text of the post
+   * @throws IllegalAccessException when the check refuses the text
+   */
+  private void updateActivityIgnoringTheAnswer(String text) throws IllegalAccessException {
+    try {
+      tool.updateActivity(ACTIVITY_ID, text, null);
+    } catch (IllegalAccessException e) {
+      throw e;
+    } catch (Exception e) { // NOSONAR the answer isn't what is tested
+      // left out
+    }
+  }
 }

@@ -21,7 +21,8 @@ package io.meeds.mcp.server.tool;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.clampLimit;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.MAX_LIMIT;
 import static io.meeds.mcp.server.tool.util.McpToolPluginUtils.getInteger;
-import static io.meeds.mcp.server.util.McpToolUtils.markdownToHtml;
+import static io.meeds.mcp.server.util.McpToolUtils.contentToHtml;
+import static io.meeds.mcp.server.util.McpToolUtils.linksToMentions;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -45,6 +46,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -541,7 +543,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     }
     Long scheduledTime = parsePublicationStartTime(publicationStartTime);
     checkPublicationStartTimeInFuture(scheduledTime);
-    htmlContent = markdownToHtml(htmlContent);
+    htmlContent = contentToHtml(htmlContent);
     org.exoplatform.services.security.Identity userIdentity = getCurrentUserAclIdentity();
     String currentUsername = userIdentity.getUserId();
     Identity authenticatedUserIdentity = identityManager.getOrCreateUserIdentity(currentUsername);
@@ -758,7 +760,55 @@ public class ActivityMcpTool implements McpToolPlugin {
    *         text
    */
   private static Collection<String> mentionedUsers(String htmlContent) {
-    return StringUtils.isBlank(htmlContent) ? List.of() : MentionUtils.getMentionedUsernames(markdownToHtml(htmlContent));
+    return StringUtils.isBlank(htmlContent) ? List.of() : MentionUtils.getMentionedUsernames(contentToHtml(htmlContent));
+  }
+
+  /**
+   * @param activity    a post or a comment as it is stored, before its edit
+   * @param htmlContent its new text, in HTML or Markdown
+   * @return the users the new text mentions and the stored one doesn't, as
+   *         {@link #isMentioned} tells
+   */
+  private Collection<String> newlyMentionedUsers(ExoSocialActivity activity, String htmlContent) {
+    Collection<String> usernames = mentionedUsers(htmlContent);
+    if (usernames.isEmpty()) {
+      return usernames;
+    }
+    Collection<String> storedUsernames = MentionUtils.getMentionedUsernames(linksToMentions(activity.getTitle()));
+    return usernames.stream()
+                    .filter(username -> !(storedUsernames.contains(username) && isMentioned(activity, username)))
+                    .toList();
+  }
+
+  /**
+   * Tells whether Social saved a user among the people a post, its comments
+   * included, or a comment mentions. The link of a profile in the text doesn't
+   * tell it: anyone can write one.
+   *
+   * @param activity the post or the comment, as it is stored
+   * @param username the user
+   * @return true when the user is mentioned
+   */
+  private boolean isMentioned(ExoSocialActivity activity, String username) {
+    Identity identity = identityManager.getOrCreateUserIdentity(username);
+    return identity != null && ArrayUtils.contains(activity.getMentionedIds(), identity.getId());
+  }
+
+  /**
+   * Puts the mentions back in the texts of a post or a comment that was read
+   * with their links, so that saving it for another change keeps them.
+   *
+   * @param activity the post or the comment, as it is stored
+   */
+  private void restoreMentions(ExoSocialActivity activity) {
+    Predicate<String> mentioned = username -> isMentioned(activity, username);
+    activity.setTitle(linksToMentions(activity.getTitle(), mentioned));
+    activity.setBody(linksToMentions(activity.getBody(), mentioned));
+    if (activity.getTemplateParams() != null) {
+      Map<String, String> templateParams = new HashMap<>(activity.getTemplateParams());
+      templateParams.replaceAll((name, value) -> linksToMentions(value, mentioned));
+      activity.setTemplateParams(templateParams);
+    }
   }
 
   /**
@@ -827,8 +877,9 @@ public class ActivityMcpTool implements McpToolPlugin {
   /**
    * Changes the text of an activity the current user can edit, or the
    * publication time of one still scheduled. In a call limited to a space,
-   * the new text must not name anyone outside that space: every user it
-   * mentions must be a member or a super manager of it.
+   * the new text must not name anyone more outside that space: every user it
+   * mentions and the stored text doesn't must be a member or a super manager
+   * of it. A text that isn't changed keeps its mentions.
    *
    * @param activityId           the activity
    * @param htmlContent          the new text, in HTML or Markdown, or blank to
@@ -837,8 +888,8 @@ public class ActivityMcpTool implements McpToolPlugin {
    *                             activity, or blank to keep it
    * @return the updated activity
    * @throws IllegalAccessException  when the user can't edit the activity, or
-   *                                 the new text mentions a user outside the
-   *                                 space the call is limited to
+   *                                 the new text adds the mention of a user
+   *                                 outside the space the call is limited to
    * @throws ObjectNotFoundException when the activity doesn't exist
    */
   public ActivityModel updateActivity(long activityId,
@@ -854,7 +905,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (!activityManager.isActivityEditable(activity, authenticatedUserIdentity)) {
       throw new IllegalAccessException("Activity with id '%s' can't be edited by current user".formatted(activityId));
     }
-    checkScopeSpaceMembers(() -> mentionedUsers(htmlContent));
+    checkScopeSpaceMembers(() -> newlyMentionedUsers(activity, htmlContent));
     Long scheduledTime = parsePublicationStartTime(publicationStartTime);
     if (scheduledTime != null) {
       if (activity.getPublicationStartTime() == null) {
@@ -865,8 +916,9 @@ public class ActivityMcpTool implements McpToolPlugin {
       checkPublicationStartTimeInFuture(scheduledTime);
       activity.setPublicationStartTime(scheduledTime);
     }
+    restoreMentions(activity);
     if (StringUtils.isNotBlank(htmlContent)) {
-      activity.setTitle(markdownToHtml(htmlContent));
+      activity.setTitle(contentToHtml(htmlContent));
     }
     activity.setUpdated(System.currentTimeMillis());
     activityManager.updateActivity(activity, true);
@@ -1117,7 +1169,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     Identity currentUserIdentity = identityManager.getOrCreateUserIdentity(authenticatedUser);
 
     ExoSocialActivity commentActivity = new ExoSocialActivityImpl();
-    commentActivity.setTitle(markdownToHtml(comment));
+    commentActivity.setTitle(contentToHtml(comment));
     commentActivity.setPosterId(currentUserIdentity.getId());
     commentActivity.setUserId(currentUserIdentity.getId());
     if (parentComment != null) {
@@ -1382,15 +1434,16 @@ public class ActivityMcpTool implements McpToolPlugin {
    * from Markdown to HTML exactly as {@link #createActivityComment} renders
    * it, with the same "already HTML" markers left untouched; the previous
    * text is kept in the {@code original_comment} template parameter. In a
-   * call limited to a space, every user the rendered new text mentions must
-   * be a member or a super manager of that space, as for a new comment.
+   * call limited to a space, every user the rendered new text mentions and
+   * the stored one doesn't must be a member or a super manager of that space.
    *
    * @param activityCommentId identifier of the comment to update
    * @param comment           new comment text, Markdown or HTML
    * @return the updated comment
    * @throws IllegalAccessException  when the current user can't edit the
-   *                                 comment, or the new text mentions a user
-   *                                 outside the space the call is limited to
+   *                                 comment, or the new text adds the mention
+   *                                 of a user outside the space the call is
+   *                                 limited to
    * @throws ObjectNotFoundException when the comment doesn't exist
    */
   public ActivityCommentModel updateComment(long activityCommentId, String comment) throws IllegalAccessException,
@@ -1404,14 +1457,13 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (StringUtils.isBlank(commentActivity.getParentId())) {
       throw new ToolRefusalException("Activity %s isn't a comment".formatted(activityCommentId));
     }
-    checkScopeSpaceMembers(() -> mentionedUsers(comment));
+    checkScopeSpaceMembers(() -> newlyMentionedUsers(commentActivity, comment));
+    restoreMentions(commentActivity);
     if (commentActivity.getTemplateParams() == null) {
       commentActivity.setTemplateParams(new HashMap<>());
-    } else {
-      commentActivity.setTemplateParams(new HashMap<>(commentActivity.getTemplateParams()));
     }
     commentActivity.getTemplateParams().put("original_comment", commentActivity.getTitle());
-    String htmlComment = markdownToHtml(comment);
+    String htmlComment = contentToHtml(comment);
     commentActivity.getTemplateParams().put(COMMENT_TEMPLATE_PARAM, htmlComment);
     commentActivity.setTitle(htmlComment);
     commentActivity.setUpdated(System.currentTimeMillis());

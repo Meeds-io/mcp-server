@@ -769,4 +769,55 @@ class McpToolUtilsTest {
     assertTrue(McpToolUtils.parseToolDefinitionUpgrades(broken.toUri().toURL()).isEmpty());
   }
 
+  private static final String USER_LINK  =
+                                        "<a class=\"user-suggester\" href=\"http://localhost/portal/dw/profile/mary\" v-identity-popover=\"{id: '4',username: 'mary',}\" target=\"_self\">Mary <span>(Guest)</span></a>";
+
+  private static final String ROLE_LINK  =
+                                        "<a class=\"user-suggester\" href=\"/portal/s/12\" data-identity-id=\"40\" data-role=\"member\">Members</a>";
+
+  /** The text EVA sent on 24 Dec, its quotes and its line break escaped twice. */
+  @Test
+  void contentToHtml_keepsTheMentionOfALinkCopiedWithEscapedQuotes() {// NOSONAR
+    String copied = "<p>Opens at 8:30.</p>\\n<p>" + USER_LINK.replace("\"", "\\\"") + " keeps the badges.</p>";
+
+    assertEquals("<p>Opens at 8:30.</p>\n<p>@mary keeps the badges.</p>", McpToolUtils.contentToHtml(copied));
+  }
+
+  @Test
+  void contentToHtml_readsMentionLinksInMarkdown() {// NOSONAR
+    assertEquals("<p><strong>Ask</strong> @mary , then @member:40</p>\n",
+                 McpToolUtils.contentToHtml("**Ask** " + USER_LINK + ", then " + ROLE_LINK));
+    assertNull(McpToolUtils.contentToHtml(null));
+  }
+
+  @Test
+  void contentToHtml_leavesOtherLinksAndCodeAsTheyAre() {// NOSONAR
+    for (String text : new String[] { "<p><a href=\"http://localhost/portal/dw/profile/mary\">Mary</a></p>",
+                                      "<p>See</p><pre>" + USER_LINK + "</pre>",
+                                      "<p>See</p><code>" + USER_LINK + "</code>",
+                                      "<p>See</p>\n```\n" + USER_LINK + "\n```" }) {
+      assertEquals(text, McpToolUtils.contentToHtml(text));
+    }
+  }
+
+  @Test
+  void contentToHtml_removesOnlyTheEscapedLineBreaksBetweenBlocks() {// NOSONAR
+    assertEquals("<p>a</p>\n<ul><li>b</li>\n</ul>\n", McpToolUtils.contentToHtml("<p>a</p>\\n\\n<ul><li>b</li> \\n </ul>\\n"));
+    for (String text : new String[] { "<p>C:\\new and \\n too</p>", "<pre><p>a</p>\\n<p>b</p></pre>", "<p>a</p>\\nb" }) {
+      assertEquals(text, McpToolUtils.contentToHtml(text));
+    }
+  }
+
+  @Test
+  void linksToMentions_turnsBackOnlyTheMentionedUsers() {// NOSONAR
+    String paul = USER_LINK.replace("mary", "paul");
+
+    assertEquals("@mary " + paul + " @member:40",
+                 McpToolUtils.linksToMentions(USER_LINK + " " + paul + " " + ROLE_LINK, "mary"::equals));
+  }
+
+  @Test
+  void userLinksToMentions_keepsTheLinkOfARole() {// NOSONAR
+    assertEquals("@mary " + ROLE_LINK, McpToolUtils.userLinksToMentions(USER_LINK + " " + ROLE_LINK));
+  }
 }

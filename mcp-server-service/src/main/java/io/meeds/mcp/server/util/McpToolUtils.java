@@ -31,6 +31,7 @@ import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +39,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -122,6 +126,42 @@ public class McpToolUtils {
    * {@code imageBase64}.
    */
   public static final String        BASE64_IMAGE_BOUND_NAME_SUFFIX                = "Base64";
+
+  /** The class of the link a mention is displayed as. */
+  private static final String       MENTION_LINK_CLASS                            = "user-suggester";
+
+  /** A code block or a code span, in Markdown or HTML: its text is left as it is. */
+  private static final String       CODE                                          =
+                                         "^ {0,3}```.*?^ {0,3}```|<pre\\b.*?</pre>|<code\\b.*?</code>";
+
+  /**
+   * The link of a mention: a user's profile, or a space's role. Its quotes may
+   * be written {@code \"}, as a model that escapes its arguments twice does.
+   * Code matches first, as group 1; the attributes of a link are group 2.
+   */
+  private static final Pattern      MENTION_LINK                                  =
+                                                 Pattern.compile("(" + CODE + ")|<a\\b([^>]*\\bclass=\\\\*\"[^\"]*\\b"
+                                                     + MENTION_LINK_CLASS + "\\b[^>]*)>.*?</a>",
+                                                                 Pattern.CASE_INSENSITIVE | Pattern.DOTALL | Pattern.MULTILINE);
+
+  /** An attribute of a mention's link, its quotes escaped or not. */
+  private static final Pattern      MENTION_ATTRIBUTE                             =
+                                                      Pattern.compile("\\b(href|data-role|data-identity-id)=\\\\*\"([^\"\\\\]*)\\\\*\"",
+                                                                      Pattern.CASE_INSENSITIVE);
+
+  /** The address of a user's profile, its query or fragment left out of the username. */
+  private static final Pattern      PROFILE_PATH                                  =
+                                                 Pattern.compile("^[^?#]*/profile/([^/?#\\s%&;]+)/?(?:[?#].*)?$");
+
+  /**
+   * Line breaks written as the two characters {@code \n} between two HTML
+   * blocks. Code matches first, as group 1; the end of the block before is
+   * group 2.
+   */
+  private static final Pattern      ESCAPED_LINE_BREAKS                           =
+                                                        Pattern.compile("(" + CODE + ")|(</(?:p|div|ul|ol|li|h[1-6]|blockquote|table|pre)>)"
+                                                            + "(?:\\s*\\\\n)+\\s*(?=<|\\z)",
+                                                                        Pattern.CASE_INSENSITIVE | Pattern.DOTALL | Pattern.MULTILINE);
 
   /**
    * Bound name of the argument that carries a base64 file, as the document
@@ -1180,6 +1220,118 @@ public class McpToolUtils {
       log.warn("Error transforming content to markdown (use original content): {}", markdown, e);
       return markdown;
     }
+  }
+
+  /**
+   * Renders the text an agent writes into the HTML the platform stores: a
+   * mention written as its link is stored as the mention, without which nobody
+   * is mentioned, and a line break written as the two characters {@code \n}
+   * between two HTML blocks isn't shown. The rest is rendered by
+   * {@link #markdownToHtml(String)}.
+   *
+   * @param content the text, in HTML or Markdown, may be null or blank
+   * @return the HTML to store
+   */
+  public static String contentToHtml(String content) {
+    return markdownToHtml(linksToMentions(removeEscapedLineBreaks(content)));
+  }
+
+  /**
+   * Turns the links of mentions back into the mentions, {@code @username} or
+   * {@code @role:spaceIdentityId}, even when the quotes of a link come back
+   * escaped. A link that tells neither is left as it is, and so is code.
+   *
+   * @param content the text, may be null
+   * @return the same text with its mentions
+   */
+  public static String linksToMentions(String content) {
+    return linksToMentions(content, username -> true, true);
+  }
+
+  /**
+   * Turns the links of the mentions of some users, and of roles, back into the
+   * mentions, to store again a text that was read with its links. The links of
+   * other users were stored as links, and stay so.
+   *
+   * @param content   the text, may be null
+   * @param mentioned tells the usernames of the users who are mentioned
+   * @return the same text with these mentions
+   */
+  public static String linksToMentions(String content, Predicate<String> mentioned) {
+    return linksToMentions(content, mentioned, true);
+  }
+
+  /**
+   * Turns the links of users into {@code @username}, for a text an agent
+   * reads: it is the form a write takes, and has no quotes to escape. The link
+   * of a role stays, since {@code @role:spaceIdentityId} names nothing a
+   * reader knows.
+   *
+   * @param content the text, may be null
+   * @return the same text with its users as {@code @username}
+   */
+  public static String userLinksToMentions(String content) {
+    return linksToMentions(content, username -> true, false);
+  }
+
+  /**
+   * @param content   the text, may be null
+   * @param mentioned tells the usernames whose links are turned back
+   * @param roles     whether the links of roles are turned back
+   * @return the text with these links written as mentions
+   */
+  private static String linksToMentions(String content, Predicate<String> mentioned, boolean roles) {
+    if (!StringUtils.contains(content, MENTION_LINK_CLASS)) {
+      return content;
+    }
+    Matcher link = MENTION_LINK.matcher(content);
+    StringBuilder text = new StringBuilder();
+    while (link.find()) {
+      String mention = link.group(2) == null ? null : toMention(link.group(2), mentioned, roles);
+      if (mention != null) {
+        // a mention ends at a space or at a tag: any other character would be read as part of the name
+        boolean ended = link.end() == content.length() || content.charAt(link.end()) == '<'
+            || Character.isWhitespace(content.charAt(link.end()));
+        link.appendReplacement(text, Matcher.quoteReplacement(ended ? mention : mention + " "));
+      }
+    }
+    return link.appendTail(text).toString();
+  }
+
+  /**
+   * @param linkAttributes the attributes of a mention's link
+   * @param mentioned      tells the usernames whose links are turned back
+   * @param roles          whether the links of roles are turned back
+   * @return the mention the link was made of, null when it doesn't tell or
+   *         isn't to be turned back
+   */
+  private static String toMention(String linkAttributes, Predicate<String> mentioned, boolean roles) {
+    Map<String, String> attributes = new HashMap<>();
+    Matcher attribute = MENTION_ATTRIBUTE.matcher(linkAttributes);
+    while (attribute.find()) {
+      attributes.put(attribute.group(1).toLowerCase(Locale.ROOT), attribute.group(2));
+    }
+    String role = attributes.get("data-role");
+    if (StringUtils.isNotBlank(role)) {
+      String identityId = attributes.get("data-identity-id");
+      return roles && StringUtils.isNumeric(identityId) ? "@" + role + ":" + identityId : null;
+    }
+    Matcher profile = PROFILE_PATH.matcher(StringUtils.defaultString(attributes.get("href")));
+    return profile.find() && mentioned.test(profile.group(1)) ? "@" + profile.group(1) : null;
+  }
+
+  /**
+   * @param content the text, may be null
+   * @return the text without the line breaks written as the two characters
+   *         {@code \n} between two HTML blocks, code left as it is
+   */
+  private static String removeEscapedLineBreaks(String content) {
+    if (!StringUtils.contains(content, "\\n")) {
+      return content;
+    }
+    return ESCAPED_LINE_BREAKS.matcher(content)
+                              .replaceAll(found -> Matcher.quoteReplacement(found.group(1) == null ? found.group(2) + "\n" :
+                                                                                                   found.group()));
   }
 
   /**
