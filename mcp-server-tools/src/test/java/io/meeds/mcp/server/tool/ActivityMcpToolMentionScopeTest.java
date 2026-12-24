@@ -274,13 +274,13 @@ class ActivityMcpToolMentionScopeTest {
   }
 
   /**
-   * In a call limited to a space, a post edit is checked on every user its new
-   * text mentions, like a new post: a mention of an outsider is refused even
-   * when the stored text already carried it, and nothing is updated.
-   * Mutant: the edit checked only on the mentions its text adds.
+   * In a call limited to a space, a post edit is refused for an outsider the
+   * stored text names while Social saved no mention of them, and nothing is
+   * updated.
+   * Mutant: the stored text alone telling who is already mentioned.
    */
   @Test
-  void aPostEditOfACallLimitedToASpaceIsCheckedOnEveryMention() {
+  void aPostEditOfACallLimitedToASpaceIsRefusedForAnOutsiderOnlyNamed() {
     scopeSpaceId = SCOPE_SPACE_ID;
     when(activity.getTitle()).thenReturn("<p>Hello @john</p>");
 
@@ -474,6 +474,30 @@ class ActivityMcpToolMentionScopeTest {
     assertThrows(IllegalAccessException.class, () -> tool.createActivity(POST_SPACE_ID, "Ask " + profileLink("john"), null));
     assertThrows(IllegalAccessException.class,
                  () -> tool.createActivityComment(MISSING_ACTIVITY, "Ask " + profileLink("john"), null));
+  }
+
+  /**
+   * A change of date alone puts no mention in a stored text it didn't have:
+   * neither the link of a user Social saved no mention of, nor a link of an
+   * unknown role whose name is a login.
+   * Mutants: the links turned back whoever is mentioned, any role accepted.
+   */
+  @Test
+  void aChangeOfDateAddsNoMention() {
+    String stored = "<p>" + profileLink("john")
+        + " <a class=\"user-suggester\" data-role=\"john x\" data-identity-id=\"1\">Y</a></p>";
+    when(activity.getTitle()).thenReturn(stored);
+    when(activity.getPublicationStartTime()).thenReturn(1L);
+    scopeSpaceId = SCOPE_SPACE_ID;
+
+    try {
+      tool.updateActivity(ACTIVITY_ID, null, "2099-01-01T10:00:00Z");
+    } catch (Exception e) { // NOSONAR the answer isn't what is tested
+      // left out
+    }
+
+    verify(activityManager).updateActivity(activity, true);
+    verify(activity).setTitle(stored);
   }
 
   /**

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -803,8 +805,50 @@ class McpToolUtilsTest {
   @Test
   void contentToHtml_removesOnlyTheEscapedLineBreaksBetweenBlocks() {// NOSONAR
     assertEquals("<p>a</p>\n<ul><li>b</li>\n</ul>\n", McpToolUtils.contentToHtml("<p>a</p>\\n\\n<ul><li>b</li> \\n </ul>\\n"));
+    assertEquals("<ul>\n<li>a</li>\n</ul>\n<hr>\n<p>b</p>", McpToolUtils.contentToHtml("<ul>\\n<li>a</li>\\r\\n</ul>\\n<hr>\\n<p>b</p>"));
+    assertEquals("<p>a</p><table>\n<tr>\n<td>b</td>\n</tr>\n</table>",
+                 McpToolUtils.contentToHtml("<p>a</p><table>\\n<tr>\\n<td>b</td>\\n</tr>\\n</table>"));
+    assertEquals("<pre>a\\n<b>b</b></pre>\n<p>c</p>", McpToolUtils.contentToHtml("<pre>a\\n<b>b</b></pre>\\n<p>c</p>"));
     for (String text : new String[] { "<p>C:\\new and \\n too</p>", "<pre><p>a</p>\\n<p>b</p></pre>", "<p>a</p>\\nb" }) {
       assertEquals(text, McpToolUtils.contentToHtml(text));
+    }
+  }
+
+  /** However its attributes are quoted, a link that would display a mention is one, and only a known role is. */
+  @Test
+  void contentToHtml_readsEveryWayToWriteAMentionLink() {// NOSONAR
+    for (String attributes : new String[] { "class='user-suggester' href='/portal/dw/profile/mary'",
+                                            "href=/portal/dw/profile/mary class=user-suggester",
+                                            "title=\"a > b\" CLASS=\"x user-suggester\" href=\"/portal/dw/profile/mary?tab=1\"",
+                                            "class=\"user&#45;suggester\" href=\"/portal/dw/profile&#47;mary\"",
+                                            "class=\"user-suggester\" title=\"href='/profile/paul'\" href=\"/portal/dw/profile/mary\"" }) {
+      assertEquals("<p>@mary</p>", McpToolUtils.contentToHtml("<p><a " + attributes + ">Mary</a></p>"), attributes);
+    }
+    String forged = "<p>" + ROLE_LINK.replace("\"member\"", "\"john x\"") + "</p>";
+    assertEquals(forged, McpToolUtils.contentToHtml(forged));
+    assertEquals(forged, McpToolUtils.linksToMentions(forged));
+  }
+
+  /** The platform writes the {@code @} and the {@code +} of a login as entities in its link. */
+  @Test
+  void linksToMentions_readsALoginWrittenWithEntities() {// NOSONAR
+    assertEquals("@john+x@acme.com ",
+                 McpToolUtils.linksToMentions(USER_LINK.replace("profile/mary", "profile/john&#43;x&#64;acme.com") + " "));
+  }
+
+  /** The platform displays the mentions of code as links: they are mentions as the others. */
+  @Test
+  void linksToMentions_readsTheMentionsOfCode() {// NOSONAR
+    assertEquals("<pre><code>@mary</code></pre>", McpToolUtils.linksToMentions("<pre><code>" + USER_LINK + "</code></pre>"));
+  }
+
+  /** A long broken text is read in one pass, without exhausting the stack. */
+  @Test
+  void contentToHtml_readsLongBrokenTextsQuickly() {// NOSONAR
+    for (String part : new String[] { "<a ", "<a class=\"", "<a class='", "<a class=\"user-suggester\" href=\"/profile/mary\">", "<code>",
+                                      "<pre>", "<p>\\n", "\\n", "\n```\n<a ", "\"'" }) {
+      String text = "<p>user-suggester</p>\\n" + part.repeat(100_000 / part.length());
+      assertTimeoutPreemptively(Duration.ofSeconds(5), () -> McpToolUtils.contentToHtml(text), part);
     }
   }
 
