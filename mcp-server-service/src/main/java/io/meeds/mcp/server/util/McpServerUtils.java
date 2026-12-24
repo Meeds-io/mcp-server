@@ -120,6 +120,13 @@ public class McpServerUtils {
                                                           "Unknown fields: %s. Valid keys: %s. Call again with valid keys only, or without fields to get every key.";
 
   /**
+   * Key of a call's {@link ToolContext} holding the progress token its
+   * request carries ({@code _meta.progressToken}), present only when the
+   * request carries one: a tool call that waits sends its progress with it.
+   */
+  public static final String               TOOL_CONTEXT_PROGRESS_TOKEN_KEY = "progressToken";
+
+  /**
    * The keys of which at least one marks a JSON object as a list envelope,
    * whose arrays hold the list's items, both in a tool's result and in its
    * result type, for the {@link #FIELDS_ARGUMENT} argument to be offered: the
@@ -331,7 +338,7 @@ public class McpServerUtils {
         // The tool, its approval, grant and space scope checks and its trace
         // see the arguments without 'fields', which only shapes the answer
         String callResult = toolCallback.call(JSON_HELPER.toJson(projectable ? withoutFieldsArgument(arguments) : arguments),
-                                              new ToolContext(Map.of(TOOL_CONTEXT_MCP_EXCHANGE_KEY, exchangeOrContext)));
+                                              toToolContext(exchangeOrContext, request));
         if (mimeType != null && mimeType.toString().startsWith("image")) {
           McpSchema.Annotations annotations = McpSchema.Annotations.builder()
                                                                    .audience(List.of(Role.ASSISTANT))
@@ -803,6 +810,24 @@ public class McpServerUtils {
       }
     }
     return projected;
+  }
+
+  /**
+   * Builds the context of a tool call: the MCP exchange, as Spring AI does,
+   * and the request's progress token when it carries one. The context is
+   * immutable and refuses a null value, and most calls carry no token.
+   *
+   * @param exchangeOrContext the MCP exchange, or the transport context of a
+   *                            stateless server
+   * @param request           the tool call request
+   * @return the tool context
+   */
+  static ToolContext toToolContext(Object exchangeOrContext, CallToolRequest request) {
+    Object progressToken = request == null ? null : request.progressToken();
+    if (progressToken == null) {
+      return new ToolContext(Map.of(TOOL_CONTEXT_MCP_EXCHANGE_KEY, exchangeOrContext));
+    }
+    return new ToolContext(Map.of(TOOL_CONTEXT_MCP_EXCHANGE_KEY, exchangeOrContext, TOOL_CONTEXT_PROGRESS_TOKEN_KEY, progressToken));
   }
 
   private record SharedSyncToolSpecification(McpSchema.Tool tool,

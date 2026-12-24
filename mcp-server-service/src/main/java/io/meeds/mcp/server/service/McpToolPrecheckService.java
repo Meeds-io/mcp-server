@@ -23,6 +23,7 @@ import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
@@ -62,10 +63,11 @@ public class McpToolPrecheckService {
    * @param arguments the call arguments as the tool receives them, null when
    *                    the call input isn't a JSON object
    * @param username  the user the call runs as
+   * @param authentication the caller's authentication, may be null
    * @throws McpToolPrecheckRefusedException when a precheck refuses the call,
    *           fails, or can't read its arguments
    */
-  public void check(String toolName, Map<String, Object> arguments, String username) {
+  public void check(String toolName, Map<String, Object> arguments, String username, Authentication authentication) {
     List<McpToolCallPrecheck> supporting = getPrechecks(toolName);
     if (supporting.isEmpty()) {
       return;
@@ -75,7 +77,7 @@ public class McpToolPrecheckService {
     }
     for (McpToolCallPrecheck precheck : supporting) {
       try {
-        precheck.check(toolName, arguments, username);
+        precheck.check(toolName, arguments, username, authentication);
       } catch (IllegalArgumentException e) {
         throw new McpToolPrecheckRefusedException(StringUtils.isBlank(e.getMessage()) ? NOT_CHECKED.formatted(toolName) :
                                                                                      e.getMessage());

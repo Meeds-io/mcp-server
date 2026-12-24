@@ -46,7 +46,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -66,8 +68,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -132,6 +136,8 @@ class McpToolCallbackProviderServiceTest {
   private static final String           TOOL_METHOD     = "greet";
 
   private static final String           TOOL_INPUT      = "{\"name\":\"Bob\"}";
+
+  private static final String           OUTSIDE_APP     = "outside-app";
 
   @Mock
   private ApplicationContext            applicationContext;
@@ -274,6 +280,184 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * D-11: a call from an outside AI app, which carries no conversation, of a
+   * tool that declares {@code approval_outside_chat}, waits for its user's
+   * approval on the platform: the waiting approval is recorded before the
+   * call is traced as asking for it, the wait gets the call's tool context, no
+   * card is requested, and the tool runs once approved. Mutant: the outside
+   * branch left out (the call fails fast), or the trace sent before the record.
+   */
+  @Test
+  void call_outsideChatTool_fromOutsideApp_waitsForThePlatformApprovalAndRuns() {// NOSONAR
+    bindOutsideApp();
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    when(mcpToolApprovalService.recordOutsideChatApproval(anyString(),
+                                                          eq(TOOL_METHOD),
+                                                          eq(TOOL_INPUT),
+                                                          eq(USERNAME),
+                                                          eq(OUTSIDE_APP))).thenReturn(true);
+    ToolContext toolContext = new ToolContext(Map.of("progressToken", "p-1"));
+    when(mcpToolApprovalService.awaitOutsideChatApproval(anyString(), same(toolContext))).thenReturn(true);
+
+    String output = toolCallback.call(TOOL_INPUT, toolContext);
+
+    assertTrue(output.contains("Hello Bob"), output);
+    ArgumentCaptor<String> id = ArgumentCaptor.forClass(String.class);
+    InOrder order = inOrder(mcpToolApprovalService);
+    order.verify(mcpToolApprovalService)
+         .recordOutsideChatApproval(id.capture(), eq(TOOL_METHOD), eq(TOOL_INPUT), eq(USERNAME), eq(OUTSIDE_APP));
+    order.verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_REQUEST));
+    order.verify(mcpToolApprovalService).awaitOutsideChatApproval(eq(id.getValue()), same(toolContext));
+    order.verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+    verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+  }
+
+  /**
+   * D-11: the waiting approval names the tool by its MCP name, the one the
+   * add-on keys its approvals on ({@code save_skill}), never by its Java
+   * method name. Mutant: the method name recorded.
+   */
+  @Test
+  void call_outsideChatTool_recordsTheMcpToolName() {// NOSONAR
+    when(mcpServerToolService.getToolDefinitionByMethodName("saveSkill")).thenReturn(new SimpleToolDefinition("save_skill",
+                                                                                                             "Save skill",
+                                                                                                             "Saves a skill",
+                                                                                                             "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}",
+                                                                                                             true,
+                                                                                                             false,
+                                                                                                             null));
+    when(mcpServerToolService.isAllowedTool(eq("saveSkill"), any())).thenReturn(true);
+    when(mcpServerToolService.isRequireApproval(eq("saveSkill"), any())).thenReturn(true);
+    when(mcpServerToolService.isApprovalOutsideChatTool("saveSkill")).thenReturn(true);
+    ToolCallback skillCallback = new McpToolCallbackProviderService(applicationContext,
+                                                                    mcpServerToolService,
+                                                                    mcpToolApprovalService,
+                                                                    userAcl,
+                                                                    List.of(new SkillToolPlugin()),
+                                                                    mcpToolGrantService,
+                                                                    new McpToolSpaceScopeService(spaceScopeResolvers),
+                                                                    new McpToolPrecheckService(prechecks)).getToolCallbacks()[0];
+    bindOutsideApp();
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    when(mcpToolApprovalService.recordOutsideChatApproval(anyString(), any(), any(), any(), any())).thenReturn(true);
+    when(mcpToolApprovalService.awaitOutsideChatApproval(anyString(), any())).thenReturn(true);
+
+    String output = skillCallback.call(TOOL_INPUT);
+
+    assertTrue(output.contains("Saved Bob"), output);
+    verify(mcpToolApprovalService).recordOutsideChatApproval(anyString(), eq("save_skill"), eq(TOOL_INPUT), eq(USERNAME), eq(OUTSIDE_APP));
+  }
+
+  /**
+   * D-11: a call from an outside AI app whose wait ends with no approval on
+   * the platform doesn't run, and is traced as timed out. Mutant: the wait's
+   * end ignored.
+   */
+  @Test
+  void call_outsideChatTool_expiredOnThePlatform_doesNotRun() {// NOSONAR
+    bindOutsideApp();
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    when(mcpToolApprovalService.recordOutsideChatApproval(anyString(), any(), any(), any(), any())).thenReturn(true);
+    when(mcpToolApprovalService.awaitOutsideChatApproval(anyString(), any())).thenThrow(new UserToolTimeoutException("not approved in time"));
+
+    UserToolTimeoutException e = assertThrows(UserToolTimeoutException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertEquals("not approved in time", e.getMessage());
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_TIMEOUT));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * D-11: a call from an outside AI app denied on the platform doesn't run.
+   * Mutant: the denial read as an approval.
+   */
+  @Test
+  void call_outsideChatTool_deniedOnThePlatform_doesNotRun() {// NOSONAR
+    bindOutsideApp();
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    when(mcpToolApprovalService.recordOutsideChatApproval(anyString(), any(), any(), any(), any())).thenReturn(true);
+    when(mcpToolApprovalService.awaitOutsideChatApproval(anyString(), any())).thenReturn(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * D-11: a user waits on at most one call per tool: a call while another of
+   * the same tool waits is refused at once, with no wait and no approval
+   * request traced. Mutant: the record's answer ignored.
+   */
+  @Test
+  void call_outsideChatTool_oneAlreadyWaiting_refusedWithoutWaiting() {// NOSONAR
+    bindOutsideApp();
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    when(mcpToolApprovalService.recordOutsideChatApproval(anyString(), any(), any(), any(), any())).thenReturn(false);
+
+    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("already has a call waiting"), e.getMessage());
+    verify(mcpToolApprovalService, never()).awaitOutsideChatApproval(any(), any());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.APPROVAL_REQUEST));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * D-11: a tool without {@code approval_outside_chat} keeps failing fast from
+   * an outside AI app, whose call carries no conversation, even with an
+   * approval store installed. Mutant: the key's check left out.
+   */
+  @Test
+  void call_toolWithoutTheKey_fromOutsideApp_stillFailsFast() {// NOSONAR
+    bindOutsideApp();
+    lenient().when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+
+    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("conversation"), e.getMessage());
+    verify(mcpToolApprovalService, never()).recordOutsideChatApproval(any(), any(), any(), any(), any());
+    verify(mcpToolApprovalService, never()).awaitOutsideChatApproval(any(), any());
+  }
+
+  /**
+   * D-11: with no approval store installed, a call of a tool that declares
+   * {@code approval_outside_chat} fails fast from an outside AI app, as
+   * before. Mutant: the store's presence not checked.
+   */
+  @Test
+  void call_outsideChatTool_noStoreInstalled_failsFast() {// NOSONAR
+    bindOutsideApp();
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(false);
+
+    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("conversation"), e.getMessage());
+    verify(mcpToolApprovalService, never()).recordOutsideChatApproval(any(), any(), any(), any(), any());
+  }
+
+  /**
+   * D-11: the platform's own client never waits outside the chat: its call
+   * with no conversation fails fast, whatever the tool declares. Mutant: the
+   * internal client's check left out.
+   */
+  @Test
+  void call_outsideChatTool_fromInternalClientWithoutConversation_failsFast() {// NOSONAR
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    lenient().when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+
+    IllegalStateException e = assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(e.getMessage().contains("conversation"), e.getMessage());
+    verify(mcpToolApprovalService, never()).recordOutsideChatApproval(any(), any(), any(), any(), any());
+  }
+
+  /**
    * A call its add-on's precheck refuses shows no card and doesn't run: the
    * model reads the precheck's own message, and the call is traced as the
    * tool's refusal, never as an approval request (EXO-93796), and logged as one
@@ -285,7 +469,7 @@ class McpToolCallbackProviderServiceTest {
     McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
     when(precheck.supports(TOOL_METHOD)).thenReturn(true);
     doThrow(new IllegalArgumentException("forms.plan.mismatch: preview it first")).when(precheck)
-                                                                                 .check(eq(TOOL_METHOD), any(), eq(USERNAME));
+                                                                                 .check(eq(TOOL_METHOD), any(), eq(USERNAME), any());
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
     ListAppender<ILoggingEvent> logged = captureLogs();
 
@@ -306,7 +490,8 @@ class McpToolCallbackProviderServiceTest {
 
   /**
    * A call its precheck lets through is asked for approval as before, and the
-   * precheck reads the arguments as the tool method receives them.
+   * precheck reads the arguments as the tool method receives them, with the
+   * caller's authentication (D-11). Mutant: no authentication passed.
    */
   @Test
   void call_precheckPassing_stillAsksApproval() {// NOSONAR
@@ -319,7 +504,10 @@ class McpToolCallbackProviderServiceTest {
     String output = toolCallback.call(TOOL_INPUT);
 
     assertTrue(output.contains("Hello Bob"), output);
-    verify(precheck).check(TOOL_METHOD, Map.of("name", "Bob"), USERNAME);
+    verify(precheck).check(eq(TOOL_METHOD),
+                           eq(Map.of("name", "Bob")),
+                           eq(USERNAME),
+                           same(SecurityContextHolder.getContext().getAuthentication()));
     verify(mcpToolApprovalService).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
   }
 
@@ -332,7 +520,7 @@ class McpToolCallbackProviderServiceTest {
     bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
     McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
     when(precheck.supports(TOOL_METHOD)).thenReturn(true);
-    doThrow(new IllegalStateException("database down")).when(precheck).check(any(), any(), any());
+    doThrow(new IllegalStateException("database down")).when(precheck).check(any(), any(), any(), any());
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
 
     IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(TOOL_INPUT));
@@ -1486,7 +1674,7 @@ class McpToolCallbackProviderServiceTest {
   private void refusingPrecheck() {
     McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
     when(precheck.supports(TOOL_METHOD)).thenReturn(true);
-    doThrow(new IllegalArgumentException("forms.plan.mismatch")).when(precheck).check(eq(TOOL_METHOD), any(), any());
+    doThrow(new IllegalArgumentException("forms.plan.mismatch")).when(precheck).check(eq(TOOL_METHOD), any(), any(), any());
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
   }
 
@@ -1518,6 +1706,25 @@ class McpToolCallbackProviderServiceTest {
 
   private static UserToolExecution argThatIs(UserToolRequestType type) {
     return org.mockito.ArgumentMatchers.argThat(execution -> execution != null && execution.getToolExecutionType() == type);
+  }
+
+  /**
+   * Authenticates the call as an outside AI app's token for the user, with
+   * the approval scope.
+   */
+  private static void bindOutsideApp() {
+    List<GrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("SCOPE_mcp.tools.writeWithApproval"));
+    DefaultOAuth2AuthenticatedPrincipal principal = new DefaultOAuth2AuthenticatedPrincipal(USERNAME,
+                                                                                            Map.of(OAuth2TokenIntrospectionClaimNames.SUB,
+                                                                                                   USERNAME,
+                                                                                                   OAuth2TokenIntrospectionClaimNames.CLIENT_ID,
+                                                                                                   OUTSIDE_APP),
+                                                                                            authorities);
+    OAuth2AccessToken accessToken = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
+                                                          "outside-token",
+                                                          Instant.now(),
+                                                          Instant.now().plusSeconds(60));
+    SecurityContextHolder.getContext().setAuthentication(new BearerTokenAuthentication(principal, accessToken, authorities));
   }
 
   /**
@@ -1603,6 +1810,14 @@ class McpToolCallbackProviderServiceTest {
     }
 
     public record Image(String name) {
+    }
+
+  }
+
+  public static class SkillToolPlugin implements McpToolPlugin {
+
+    public String saveSkill(String name) {
+      return "Saved " + name;
     }
 
   }

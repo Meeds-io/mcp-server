@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -404,6 +405,94 @@ class McpToolServerServiceTest {
       assertTrue(beta.isRequireApproval());
       assertTrue(beta.isDisabled());
     }
+  }
+
+  /**
+   * D-11: {@code approval_outside_chat} belongs to the add-on: a tool its
+   * file declares with it stays in the registry and takes it from the shipped
+   * file, whatever its saved copy holds, and stays approval-gated (its
+   * {@code require_approval} forced on), even when its saved copy says
+   * otherwise; a tool its file no longer declares it for loses it, even when
+   * its saved copy holds it. Mutant: the key not copied from the shipped
+   * file, a saved key kept, or the approval not forced.
+   *
+   * @param tmp a temporary folder
+   * @throws Exception when the file can't be written
+   */
+  @Test
+  void getToolDefinitions_approvalOutsideChatTool_takesTheKeyAndStaysApprovalGated(// NOSONAR
+                                                                                  @TempDir
+                                                                                  Path tmp) throws Exception {
+    ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
+    SimpleToolDefinition savedAlpha = tool(ALPHA_TOOL, "SavedAlpha", TYPE_OBJECT, false, false);
+    savedAlpha.setApprovalOutsideChat(true);
+    storeDefinitions(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(savedAlpha,
+                                                                                        tool(BETA_TOOL, "SavedBeta", TYPE_OBJECT, false, false)))));
+    mockContainerResources(approvalOutsideChatFile(tmp));
+
+    Map<String, SimpleToolDefinition> defs = mcpServerToolService.getToolDefinitions();
+
+    assertEquals(Set.of(ALPHA_TOOL, BETA_TOOL), defs.keySet());
+    assertTrue(defs.get(BETA_TOOL).isApprovalOutsideChat());
+    assertTrue(defs.get(BETA_TOOL).isRequireApproval());
+    assertEquals("SavedBeta", defs.get(BETA_TOOL).getDescription());
+    assertTrue(mcpServerToolService.isApprovalOutsideChatTool("betaTool"));
+    assertFalse(defs.get(ALPHA_TOOL).isApprovalOutsideChat());
+    assertFalse(defs.get(ALPHA_TOOL).isRequireApproval());
+    assertFalse(mcpServerToolService.isApprovalOutsideChatTool("alphaTool"));
+  }
+
+  /**
+   * D-11: an administrator can't switch the approval off for a tool that
+   * waits for one outside the chat: the edit is refused before anything is
+   * changed or saved, and an edit that keeps the approval goes through.
+   * Mutant: the refusal left out, or made after the change.
+   *
+   * @param tmp a temporary folder
+   * @throws Exception when the file can't be written
+   */
+  @Test
+  void updateToolDefinition_approvalOffForAnApprovalOutsideChatTool_refused(// NOSONAR
+                                                                            @TempDir
+                                                                            Path tmp) throws Exception {
+    ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
+    storeDefinitions(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(tool(ALPHA_TOOL, "SavedAlpha", TYPE_OBJECT, false, false),
+                                                                                        tool(BETA_TOOL, "SavedBeta", TYPE_OBJECT, true, false)))));
+    mockContainerResources(approvalOutsideChatFile(tmp));
+    mcpServerToolService.getToolDefinitions();
+    clearInvocations(settingService);
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                                              () -> mcpServerToolService.updateToolDefinition(BETA_TOOL,
+                                                                                              NEW_TITLE,
+                                                                                              NEW_DESCRIPTION,
+                                                                                              TYPE_OBJECT,
+                                                                                              false,
+                                                                                              false));
+
+    assertTrue(e.getMessage().contains(BETA_TOOL), e.getMessage());
+    SimpleToolDefinition beta = mcpServerToolService.getToolDefinition(BETA_TOOL);
+    assertEquals("SavedBeta", beta.getDescription());
+    assertTrue(beta.isRequireApproval());
+    verify(settingService, never()).set(any(), any(), any(), any());
+
+    mcpServerToolService.updateToolDefinition(BETA_TOOL, NEW_TITLE, NEW_DESCRIPTION, TYPE_OBJECT, true, false);
+    assertEquals(NEW_DESCRIPTION, mcpServerToolService.getToolDefinition(BETA_TOOL).getDescription());
+  }
+
+  /**
+   * @param tmp a temporary folder
+   * @return a shipped file declaring {@link #BETA_TOOL} with
+   *         {@code approval_outside_chat} and {@link #ALPHA_TOOL} without it
+   * @throws Exception when the file can't be written
+   */
+  private static URL approvalOutsideChatFile(Path tmp) throws Exception {
+    Path file = tmp.resolve("ai-tool-definitions.json");
+    Files.writeString(file, """
+        { "tools": [ { "name": "alpha_tool", "description": "ShippedAlpha", "input_schema": {} },
+                     { "name": "beta_tool", "description": "ShippedBeta", "approval_outside_chat": true, "input_schema": {} } ] }
+        """, StandardCharsets.UTF_8);
+    return file.toUri().toURL();
   }
 
   /**
