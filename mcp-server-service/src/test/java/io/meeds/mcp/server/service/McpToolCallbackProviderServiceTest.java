@@ -100,6 +100,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 
+import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.UserToolRequestType;
@@ -1107,6 +1108,35 @@ class McpToolCallbackProviderServiceTest {
     assertEquals("forms.plan.mismatch", e.getMessage());
     verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
     verify(mcpToolGrantService, never()).recordUse(any(), any());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * An agent account's own write whose answer was stopped doesn't run, though
+   * its grant would cover it: refused before the grant is looked up, or, when
+   * the stop comes later, before the tool starts (EXO-98324). Mutants: either
+   * check left to the calls that ask for an approval.
+   */
+  @Test
+  void call_agentGatedToolOfAStoppedAnswer_neverRuns() {// NOSONAR
+    bindAgentAccount();
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isApprovalGatedTool(TOOL_METHOD)).thenReturn(true);
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.addHeader(TOOL_CONTEXT_ID_PARAM, TOOL_CONTEXT_ID);
+    RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+    addAgentAccountHeaders(request);
+    McpToolGrant grant = McpToolGrant.builder().id(9L).ownerType(McpToolGrantOwnerType.USER).build();
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
+    UserToolStoppedException stopped = new UserToolStoppedException("stopped");
+
+    org.mockito.Mockito.doThrow(stopped).when(mcpToolApprovalService).checkNotStopped(any(), any(), any());
+    assertThrows(UserToolStoppedException.class, () -> toolCallback.call(TOOL_INPUT));
+    verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+
+    org.mockito.Mockito.doNothing().doThrow(stopped).when(mcpToolApprovalService).checkNotStopped(any(), any(), any());
+    assertThrows(UserToolStoppedException.class, () -> toolCallback.call(TOOL_INPUT));
+    verify(mcpToolGrantService).findApplicableGrant(any(), any());
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
   }
 

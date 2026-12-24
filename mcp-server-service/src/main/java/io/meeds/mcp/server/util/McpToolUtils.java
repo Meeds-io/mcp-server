@@ -983,7 +983,8 @@ public class McpToolUtils {
    * ({@link #getInternalToolCallRequest()}). The value is client-controlled:
    * it is only echoed back, as an opaque correlation value, to the channel of
    * the requesting user and on the {@code ai-agent-tool-execution} event, and
-   * never decides a grant, an approval or an identity.
+   * lets that user's stopped answer end its own calls; it never decides a
+   * grant, an approval or an identity.
    *
    * @return the turn id, or null when the call isn't the internal client's,
    *         carries none or one longer than {@link #MAX_TURN_ID_LENGTH}

@@ -89,6 +89,7 @@ import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
 import io.meeds.mcp.server.model.UserToolRefusedException;
+import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 
@@ -384,10 +385,17 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // who approved the proposal the call runs, told by the trace only: the
         // gate below decides without it
         String approvedBy = getCurrentProposalApprover();
-        if (alwaysAsk || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
+        boolean asksApproval = alwaysAsk || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication);
+        boolean agentWrite = !asksApproval && isAgentActor(actingIdentity)
+                             && mcpServerToolService.isApprovalGatedTool(toolMethod.getName());
+        if (asksApproval || agentWrite) {
+          // before a standing approval is counted as used, and before a card
+          mcpToolApprovalService.checkNotStopped(getAskedUser(grantRequest), conversationId, turnId);
+        }
+        if (asksApproval) {
           String cardApprover = approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
           approvedBy = cardApprover == null ? approvedBy : cardApprover;
-        } else if (isAgentActor(actingIdentity) && mcpServerToolService.isApprovalGatedTool(toolMethod.getName())) {
+        } else if (agentWrite) {
           // an agent account runs an approval-gated tool only under its own
           // grants, whatever scope the internal client's token holds: a plain
           // write scope, which skips the approval branch, never lets it run
@@ -398,6 +406,11 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // user, while the call waited for its approval
         checkAllowed(authentication);
         checkNotNever(userIdentity.getUserId());
+        if (asksApproval || agentWrite) {
+          // and its answer may have been stopped since the user approved it, or
+          // since a standing approval let it run (EXO-98324)
+          mcpToolApprovalService.checkNotStopped(getAskedUser(grantRequest), conversationId, turnId);
+        }
         // set once nothing can refuse the call any more: a call refused before
         // it runs is never traced as one a person approved
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
@@ -448,6 +461,13 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       } catch (UserToolKeptException e) {
         // kept for later by the user: not run, not declined
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_KEPT)
+                                                                  .completed(true)
+                                                                  .build());
+        throw e;
+      } catch (UserToolStoppedException e) {
+        // its answer was stopped: not run, not declined
+        mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_STOPPED)
+                                                                  .turnId(turnId)
                                                                   .completed(true)
                                                                   .build());
         throw e;
@@ -524,7 +544,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           || e instanceof UserToolDeniedException
           || e instanceof UserToolRefusedException
           || e instanceof UserToolTimeoutException
-          || e instanceof UserToolKeptException;
+          || e instanceof UserToolKeptException
+          || e instanceof UserToolStoppedException;
     }
 
     /**
@@ -715,6 +736,16 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     }
 
     /**
+     * @param grantRequest the call as the server resolved it
+     * @return the user asked to approve the call, the one it is made for; the
+     *         user it runs as when it is an agent's own call, made for nobody
+     */
+    private String getAskedUser(McpToolGrantRequest grantRequest) {
+      ActingIdentity actingIdentity = grantRequest.actingIdentity();
+      return actingIdentity == null || actingIdentity.onBehalfOf() == null ? grantRequest.username() : actingIdentity.onBehalfOf();
+    }
+
+    /**
      * Decides an approval-gated call: a standing approval covering it lets it
      * run (traced as granted, its use recorded and logged), otherwise the
      * person the call is for is asked on a card in the conversation, which may
@@ -724,8 +755,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * wait, and traced as denied.
      *
      * @param id               the call identifier
-     * @param turnId           the chat turn that started the call, only echoed
-     *                           on the card and never used to decide anything
+     * @param turnId           the chat turn that started the call, echoed on
+     *                           the card and by which its user can stop it;
+     *                           never used to approve anything
      * @param grantRequest     the call as the server resolved it
      * @param alwaysAsk        whether the tool is marked "always ask"
      * @param executionBuilder the trace builder of the call
@@ -733,6 +765,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      *         null when a standing approval lets it run
      * @throws UserToolDeniedException when the user denies the call
      * @throws UserToolKeptException   when the user keeps the card for later
+     * @throws UserToolStoppedException when the call's answer was stopped
      */
     private String approveCall(String id,
                                String turnId,
@@ -765,7 +798,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                            null;
       mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
                                                                 .build());
-      String approver = actingIdentity == null ? grantRequest.username() : actingIdentity.onBehalfOf();
+      String approver = getAskedUser(grantRequest);
       boolean approved = mcpToolApprovalService.requestApproval(id,
                                                                 grantRequest.conversationId(),
                                                                 turnId,

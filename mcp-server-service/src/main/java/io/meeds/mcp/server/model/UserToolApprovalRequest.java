@@ -50,6 +50,18 @@ public class UserToolApprovalRequest {
   private volatile boolean       keepOnTimeout;
 
   /**
+   * The answer the card was raised for, or null when nothing identifies it
+   * (EXO-98324).
+   */
+  private StoppedAnswer          answer;
+
+  /**
+   * Whether that answer was stopped while the card waited: the call doesn't
+   * run. Written under the card's lock.
+   */
+  private volatile boolean       stopped;
+
+  /**
    * The conversation the card was raised in, the one its page shows
    * (EXO-97384).
    */
