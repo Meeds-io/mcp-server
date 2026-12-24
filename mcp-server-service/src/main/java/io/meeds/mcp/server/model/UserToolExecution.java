@@ -83,6 +83,21 @@ public class UserToolExecution {
    */
   private String              agentNameId;
 
+  /**
+   * The login of the person who approved this very call, on its card or by
+   * approving the proposal it runs, who may not be the user of the call. Set
+   * once the tool starts: null when nobody approved the call, such as one a
+   * standing approval let run, and for a call refused before it ran. EVA's
+   * Actions taken view reads it (EXO-98145).
+   */
+  private String              approvedBy;
+
+  /** The approved proposal the call runs, or null. */
+  private Long                proposalId;
+
+  /** The agent run the call was made in, or null. */
+  private Long                runId;
+
   // Workaround javadoc error not reading lombok classes
   public static class UserToolExecutionBuilder { // NOSONAR
   }
