@@ -20,6 +20,8 @@ package io.meeds.mcp.server.plugin;
 
 import java.util.Map;
 
+import org.springframework.security.core.Authentication;
+
 /**
  * Checks a call of one add-on's tools before the server asks the user to
  * approve it, so that a call the tool would refuse anyway never shows an
@@ -68,5 +70,24 @@ public interface McpToolCallPrecheck {
    *           the call is refused
    */
   void check(String toolName, Map<String, Object> arguments, String username);
+
+  /**
+   * Checks a call before its approval, knowing who makes it: the server
+   * calls this method, whose default ignores the caller and calls
+   * {@link #check(String, Map, String)}. A precheck that refuses some callers
+   * (a token without a scope, an outside AI app) overrides it.
+   *
+   * @param toolName       the MCP tool name
+   * @param arguments      the call arguments as the tool receives them, never
+   *                         null
+   * @param username       the user the call runs as
+   * @param authentication the caller's authentication, as the server checked
+   *                         it before the call, may be null
+   * @throws IllegalArgumentException with the message the model reads, when
+   *           the call is refused
+   */
+  default void check(String toolName, Map<String, Object> arguments, String username, Authentication authentication) {
+    check(toolName, arguments, username);
+  }
 
 }

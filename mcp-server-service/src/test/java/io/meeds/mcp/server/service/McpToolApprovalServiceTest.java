@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
+import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
@@ -31,10 +32,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_KEY;
 
 import java.lang.reflect.Field;
 import java.util.List;
@@ -53,6 +57,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.beans.factory.ObjectProvider;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -62,6 +68,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 
+import io.meeds.mcp.server.constant.McpToolApprovalState;
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.McpToolGrantScope;
 import io.meeds.mcp.server.constant.Origin;
@@ -71,10 +78,15 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.McpToolWaitingApproval;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
+import io.meeds.mcp.server.plugin.McpToolApprovalStore;
+import io.modelcontextprotocol.server.McpSyncServerExchange;
+import io.modelcontextprotocol.spec.McpSchema.ProgressNotification;
 
 import lombok.SneakyThrows;
 
@@ -117,6 +129,9 @@ class McpToolApprovalServiceTest {
 
   @MockitoBean
   private Mutable                        message;
+
+  @MockitoBean
+  private McpToolApprovalStore           approvalStore;
 
   @MockitoSpyBean
   private McpToolApprovalService         service;
@@ -941,6 +956,198 @@ class McpToolApprovalServiceTest {
                                                                                           UserToolApprovalRequest.class,
                                                                                           McpToolGrantChoice.class);
     assertThat(createGrant.isAnnotationPresent(io.meeds.common.ContainerTransactional.class)).isTrue();
+  }
+
+  /**
+   * D-11: a call from an outside AI app is recorded in the approval store
+   * with the wait it gets, and the store's answer, false when the user
+   * already waits on a call of that tool, is returned. Mutant: the store's
+   * answer ignored.
+   */
+  @Test
+  void recordOutsideChatApproval_recordsTheCallWithItsWait() {
+    when(approvalStore.record(any())).thenReturn(true, false);
+
+    assertThat(service.isOutsideChatApprovalAvailable()).isTrue();
+    assertThat(service.recordOutsideChatApproval(REQUEST_ID, "save_skill", "{}", USERNAME, "outside-app")).isTrue();
+    assertThat(service.recordOutsideChatApproval("request-2", "save_skill", "{}", USERNAME, "outside-app")).isFalse();
+
+    verify(approvalStore).record(new McpToolWaitingApproval(REQUEST_ID, USERNAME, "save_skill", "{}", "outside-app", 200));
+  }
+
+  /**
+   * D-11: with no approval store installed, calls from outside AI apps can't
+   * wait on the platform, and recording one is refused. Mutant: the
+   * availability answering true.
+   */
+  @Test
+  void outsideChatApproval_noStoreInstalled_unavailable() {
+    Object installedStores = getField("approvalStores");
+    @SuppressWarnings("unchecked")
+    ObjectProvider<McpToolApprovalStore> noStore = mock(ObjectProvider.class);
+    setField("approvalStores", noStore);
+    try {
+      assertThat(service.isOutsideChatApprovalAvailable()).isFalse();
+      assertThatThrownBy(() -> service.recordOutsideChatApproval(REQUEST_ID, "save_skill", "{}", USERNAME, null))
+        .isInstanceOf(IllegalStateException.class);
+    } finally {
+      setField("approvalStores", installedStores);
+    }
+  }
+
+  /**
+   * D-11: while a call waits for its approval on the platform, its request's
+   * progress token gets a progress notification at each check: the seconds
+   * waited, increasing, out of the seconds of the wait. A call nobody answers
+   * is then expired, refused as timed out, and forgotten by the store.
+   * Mutant: no progress sent, or the same progress each time.
+   */
+  @Test
+  void awaitOutsideChatApproval_sendsIncreasingProgressWhileWaiting() {
+    McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
+    when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.EXPIRED);
+    ToolContext toolContext = new ToolContext(Map.of(TOOL_CONTEXT_MCP_EXCHANGE_KEY, exchange, TOOL_CONTEXT_PROGRESS_TOKEN_KEY, "p-1"));
+
+    assertThatThrownBy(() -> service.awaitOutsideChatApproval(REQUEST_ID, toolContext)).isInstanceOf(UserToolTimeoutException.class);
+
+    ArgumentCaptor<ProgressNotification> progress = ArgumentCaptor.forClass(ProgressNotification.class);
+    verify(exchange, atLeastOnce()).progressNotification(progress.capture());
+    List<ProgressNotification> sent = progress.getAllValues();
+    assertThat(sent).hasSizeGreaterThanOrEqualTo(2);
+    for (int i = 0; i < sent.size(); i++) {
+      assertThat(sent.get(i).progressToken()).isEqualTo("p-1");
+      assertThat(sent.get(i).total()).isEqualTo(0.2);
+      assertThat(sent.get(i).message()).isEqualTo("Waiting for the user's approval on the platform");
+      assertThat(sent.get(i).progress()).isGreaterThan(i == 0 ? 0 : sent.get(i - 1).progress());
+    }
+    verify(approvalStore).expire(REQUEST_ID);
+    verify(approvalStore).remove(REQUEST_ID);
+  }
+
+  /**
+   * D-11: a request that carried no progress token gets no progress
+   * notification while its call waits. Mutant: progress sent whatever the
+   * request carried.
+   */
+  @Test
+  void awaitOutsideChatApproval_withoutProgressToken_sendsNoProgress() {
+    McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
+    when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.EXPIRED);
+
+    assertThatThrownBy(() -> service.awaitOutsideChatApproval(REQUEST_ID,
+                                                             new ToolContext(Map.of(TOOL_CONTEXT_MCP_EXCHANGE_KEY, exchange))))
+      .isInstanceOf(UserToolTimeoutException.class);
+
+    verify(exchange, never()).progressNotification(any());
+    verify(approvalStore, atLeastOnce()).check(REQUEST_ID);
+  }
+
+  /**
+   * D-11: a call approved on the platform while it waits stops waiting and
+   * runs: it is never expired, and the store forgets it once read. Mutant:
+   * the answer read only at the end of the wait.
+   */
+  @Test
+  void awaitOutsideChatApproval_approvedWhileWaiting_runsWithoutExpiring() {
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING, McpToolApprovalState.APPROVED);
+
+    assertThat(service.awaitOutsideChatApproval(REQUEST_ID, null)).isTrue();
+
+    verify(approvalStore, times(2)).check(REQUEST_ID);
+    verify(approvalStore, never()).expire(any());
+    verify(approvalStore).remove(REQUEST_ID);
+  }
+
+  /**
+   * D-11: a call denied on the platform doesn't run. Mutant: a denial read
+   * as an approval.
+   */
+  @Test
+  void awaitOutsideChatApproval_denied_doesNotRun() {
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.DENIED);
+
+    assertThat(service.awaitOutsideChatApproval(REQUEST_ID, null)).isFalse();
+
+    verify(approvalStore, never()).expire(any());
+    verify(approvalStore).remove(REQUEST_ID);
+  }
+
+  /**
+   * D-11: answer and expiry are exclusive, and the call follows the final
+   * state the store returns: an approval that reached the store just before
+   * the expiry runs the call. Mutant: an expired wait always refused.
+   */
+  @Test
+  void awaitOutsideChatApproval_answerBeforeTheExpiry_followsTheFinalState() {
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
+    when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.APPROVED);
+
+    assertThat(service.awaitOutsideChatApproval(REQUEST_ID, null)).isTrue();
+
+    verify(approvalStore).remove(REQUEST_ID);
+  }
+
+  /**
+   * D-11: a store that fails to record a call refuses it with a fixed text,
+   * never the store's own message. Mutant: the store's exception let through.
+   */
+  @Test
+  void recordOutsideChatApproval_storeFailure_refusedWithAFixedText() {
+    when(approvalStore.record(any())).thenThrow(new IllegalStateException("ORA-00001: unique constraint violated"));
+
+    assertThatThrownBy(() -> service.recordOutsideChatApproval(REQUEST_ID, "save_skill", "{}", USERNAME, null))
+      .isInstanceOf(ToolRefusalException.class)
+      .hasMessageStartingWith("The call could not wait for the user's approval on the platform")
+      .hasMessageNotContaining("ORA-00001");
+  }
+
+  /**
+   * D-11: a check that fails counts as a check with no answer, so that the
+   * call keeps waiting and runs once the next check reads the approval.
+   * Mutant: a failed check ending the wait.
+   */
+  @Test
+  void awaitOutsideChatApproval_checkFailure_keepsWaiting() {
+    when(approvalStore.check(REQUEST_ID)).thenThrow(new IllegalStateException("connection reset"))
+                                         .thenReturn(McpToolApprovalState.APPROVED);
+
+    assertThat(service.awaitOutsideChatApproval(REQUEST_ID, null)).isTrue();
+
+    verify(approvalStore, times(2)).check(REQUEST_ID);
+    verify(approvalStore, never()).expire(any());
+  }
+
+  /**
+   * D-11: a store that keeps failing leaves the expiry to settle the call; an
+   * expiry that fails refuses it with a fixed text, never the store's own
+   * message, and the store is still asked to forget it. Mutant: the store's
+   * exception let through.
+   */
+  @Test
+  void awaitOutsideChatApproval_expiryFailure_refusedWithAFixedText() {
+    when(approvalStore.check(REQUEST_ID)).thenThrow(new IllegalStateException("connection reset"));
+    when(approvalStore.expire(REQUEST_ID)).thenThrow(new IllegalStateException("connection refused"));
+
+    assertThatThrownBy(() -> service.awaitOutsideChatApproval(REQUEST_ID, null))
+      .isInstanceOf(ToolRefusalException.class)
+      .hasMessageStartingWith("The call could not wait for the user's approval on the platform")
+      .hasMessageNotContaining("connection");
+    verify(approvalStore).remove(REQUEST_ID);
+  }
+
+  /**
+   * D-11: a store that fails to forget an approved call doesn't change its
+   * outcome: the call still runs. Mutant: the failure let through, which
+   * fails an approved call.
+   */
+  @Test
+  void awaitOutsideChatApproval_removeFailure_keepsTheOutcome() {
+    when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.APPROVED);
+    doThrow(new IllegalStateException("connection reset")).when(approvalStore).remove(REQUEST_ID);
+
+    assertThat(service.awaitOutsideChatApproval(REQUEST_ID, null)).isTrue();
   }
 
   /**

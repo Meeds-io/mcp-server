@@ -29,6 +29,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -37,6 +39,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.Authentication;
 
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
@@ -50,6 +54,8 @@ class McpToolPrecheckServiceTest {
 
   private static final Map<String, Object> ARGUMENTS = Map.of("planToken", "v2.1.abc");
 
+  private static final Authentication AUTHENTICATION = new TestingAuthenticationToken("outside-app", null);
+
   @Mock
   private ObjectProvider<McpToolCallPrecheck> prechecks;
 
@@ -62,9 +68,9 @@ class McpToolPrecheckServiceTest {
     McpToolCallPrecheck other = precheck(false);
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(other));
 
-    new McpToolPrecheckService(prechecks).check(TOOL, null, USERNAME);
+    new McpToolPrecheckService(prechecks).check(TOOL, null, USERNAME, AUTHENTICATION);
 
-    verify(other, never()).check(any(), any(), any());
+    verify(other, never()).check(any(), any(), any(), any());
   }
 
   /**
@@ -74,8 +80,8 @@ class McpToolPrecheckServiceTest {
   void check_noPrecheckInstalled_letsTheCallThrough() {
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.empty());
 
-    new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME);
-    new McpToolPrecheckService(null).check(TOOL, ARGUMENTS, USERNAME);
+    new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
+    new McpToolPrecheckService(null).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
   }
 
   /**
@@ -84,11 +90,11 @@ class McpToolPrecheckServiceTest {
   @Test
   void check_refusal_keepsTheMessage() {
     McpToolCallPrecheck precheck = precheck(true);
-    doThrow(new IllegalArgumentException("forms.plan.mismatch")).when(precheck).check(TOOL, ARGUMENTS, USERNAME);
+    doThrow(new IllegalArgumentException("forms.plan.mismatch")).when(precheck).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
 
     McpToolPrecheckRefusedException e = assertThrows(McpToolPrecheckRefusedException.class,
-                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME));
+                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION));
 
     assertEquals("forms.plan.mismatch", e.getMessage());
   }
@@ -100,11 +106,11 @@ class McpToolPrecheckServiceTest {
   @Test
   void check_failure_refusesWithoutTheFailureText() {
     McpToolCallPrecheck precheck = precheck(true);
-    doThrow(new IllegalStateException("connection refused")).when(precheck).check(TOOL, ARGUMENTS, USERNAME);
+    doThrow(new IllegalStateException("connection refused")).when(precheck).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
 
     McpToolPrecheckRefusedException e = assertThrows(McpToolPrecheckRefusedException.class,
-                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME));
+                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION));
 
     assertTrue(e.getMessage().contains("could not be checked"), e.getMessage());
     assertFalse(e.getMessage().contains("connection refused"), e.getMessage());
@@ -119,8 +125,8 @@ class McpToolPrecheckServiceTest {
     McpToolCallPrecheck precheck = precheck(true);
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
 
-    assertThrows(McpToolPrecheckRefusedException.class, () -> new McpToolPrecheckService(prechecks).check(TOOL, null, USERNAME));
-    verify(precheck, never()).check(any(), any(), any());
+    assertThrows(McpToolPrecheckRefusedException.class, () -> new McpToolPrecheckService(prechecks).check(TOOL, null, USERNAME, AUTHENTICATION));
+    verify(precheck, never()).check(any(), any(), any(), any());
   }
 
   /**
@@ -133,16 +139,66 @@ class McpToolPrecheckServiceTest {
     McpToolCallPrecheck broken = mock(McpToolCallPrecheck.class);
     when(broken.supports(TOOL)).thenThrow(new IllegalStateException("broken"));
     McpToolCallPrecheck refusing = precheck(true);
-    doThrow(new IllegalArgumentException("no place")).when(refusing).check(TOOL, ARGUMENTS, USERNAME);
+    doThrow(new IllegalArgumentException("no place")).when(refusing).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
     McpToolCallPrecheck last = precheck(true);
     when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(broken, refusing, last));
 
     McpToolPrecheckRefusedException e = assertThrows(McpToolPrecheckRefusedException.class,
-                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME));
+                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION));
 
     assertEquals("no place", e.getMessage());
-    verify(broken, never()).check(any(), any(), any());
-    verify(last, never()).check(any(), any(), any());
+    verify(broken, never()).check(any(), any(), any(), any());
+    verify(last, never()).check(any(), any(), any(), any());
+  }
+
+  /**
+   * A precheck receives the caller's authentication with the call, so that it
+   * can refuse a caller (D-11: a token without the approval scope). Mutant:
+   * the service calling the three-argument check, or passing no
+   * authentication.
+   */
+  @Test
+  void check_passesTheCallersAuthentication() {
+    McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
+    when(precheck.supports(TOOL)).thenReturn(true);
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+
+    new McpToolPrecheckService(prechecks).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
+
+    verify(precheck).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
+  }
+
+  /**
+   * A precheck that implements only the three-argument check, as the add-ons'
+   * prechecks written before the caller was passed, is still called, and its
+   * refusal still reaches the model. Mutant: the four-argument default doing
+   * nothing.
+   */
+  @Test
+  void check_threeArgumentPrecheck_stillCalled() {
+    List<Map<String, Object>> checked = new ArrayList<>();
+    McpToolCallPrecheck threeArgumentPrecheck = new McpToolCallPrecheck() {
+      @Override
+      public boolean supports(String toolName) {
+        return TOOL.equals(toolName);
+      }
+
+      @Override
+      public void check(String toolName, Map<String, Object> arguments, String username) {
+        checked.add(arguments);
+        throw new IllegalArgumentException("refused by " + username);
+      }
+    };
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(threeArgumentPrecheck));
+
+    McpToolPrecheckRefusedException e = assertThrows(McpToolPrecheckRefusedException.class,
+                                                     () -> new McpToolPrecheckService(prechecks).check(TOOL,
+                                                                                                       ARGUMENTS,
+                                                                                                       USERNAME,
+                                                                                                       AUTHENTICATION));
+
+    assertEquals("refused by " + USERNAME, e.getMessage());
+    assertEquals(List.of(ARGUMENTS), checked);
   }
 
   /**

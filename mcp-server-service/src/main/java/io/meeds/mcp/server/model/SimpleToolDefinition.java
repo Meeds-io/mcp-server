@@ -111,6 +111,24 @@ public class SimpleToolDefinition implements ToolDefinition {
   private SpaceScopeDeclaration spaceScope;
 
   /**
+   * Whether a call from an outside AI app, which carries no chat conversation
+   * and so can't show an approval card, waits for its user's approval on the
+   * platform instead of being refused (see
+   * {@link io.meeds.mcp.server.plugin.McpToolApprovalStore}). A tool that
+   * declares it stays approval-gated: an administrator can't switch its
+   * approval off. A caller with a plain write token, and a standing approval,
+   * still run it without asking: the add-on refuses them itself, from its
+   * {@link io.meeds.mcp.server.plugin.McpToolCallPrecheck}, which receives the
+   * caller's authentication, and its
+   * {@link io.meeds.mcp.server.plugin.McpToolGrantConstraintEvaluator}. Owned
+   * by the add-on, like the icon: always read from its file, never from the
+   * persisted copy.
+   */
+  @JsonProperty("approval_outside_chat")
+  @JsonInclude(Include.NON_DEFAULT)
+  private boolean               approvalOutsideChat;
+
+  /**
    * Builds a definition with no icon.
    *
    * @param name            the tool name
@@ -154,6 +172,7 @@ public class SimpleToolDefinition implements ToolDefinition {
     this.unknownProperties = simpleToolDefinition.unknownProperties == null ? null :
                                                                              new LinkedHashMap<>(simpleToolDefinition.unknownProperties);
     this.spaceScope = simpleToolDefinition.spaceScope;
+    this.approvalOutsideChat = simpleToolDefinition.approvalOutsideChat;
   }
 
   @Override

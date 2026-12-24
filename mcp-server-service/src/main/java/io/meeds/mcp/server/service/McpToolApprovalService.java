@@ -46,7 +46,9 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
+import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY;
 import static io.meeds.mcp.server.util.McpToolUtils.toAgentChainJson;
+import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_KEY;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -63,6 +65,8 @@ import org.cometd.bayeux.server.ServerChannel;
 import org.cometd.bayeux.server.ServerMessage.Mutable;
 import org.cometd.bayeux.server.ServerSession;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -71,17 +75,23 @@ import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 
 import io.meeds.common.ContainerTransactional;
+import io.meeds.mcp.server.constant.McpToolApprovalState;
 import io.meeds.mcp.server.constant.UserToolRequestType;
 import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.McpToolWaitingApproval;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
+import io.meeds.mcp.server.plugin.McpToolApprovalStore;
 import io.meeds.social.util.JsonUtils;
+import io.modelcontextprotocol.server.McpSyncServerExchange;
+import io.modelcontextprotocol.spec.McpSchema.ProgressNotification;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -106,6 +116,20 @@ public class McpToolApprovalService {
 
   private static final String                  ALWAYS_ANSWER  = "always";
 
+  private static final String                  OUTSIDE_CHAT_PROGRESS_MESSAGE = "Waiting for the user's approval on the platform";
+
+  private static final String                  OUTSIDE_CHAT_TIMEOUT_EXPLANATION =
+                                                                                "Tool execution timeout. As LLM, please answer the user as follows: "
+                                                                                    + "I couldn’t proceed as the call was not approved on the platform in time. "
+                                                                                    + "You approve such a call from your notifications on the platform while it waits.";
+
+  private static final String                  OUTSIDE_CHAT_UNAVAILABLE_EXPLANATION =
+                                                                                    "The call could not wait for the user's approval on the platform. "
+                                                                                        + "As LLM, don't call it again now: tell the user it can't be approved from here at the moment.";
+
+  /** Milliseconds in a second, the unit of the progress sent while a call waits. */
+  private static final double                  MILLIS_PER_SECOND             = 1000d;
+
   @Autowired
   private ContinuationService                  continuationService;
 
@@ -117,6 +141,9 @@ public class McpToolApprovalService {
 
   @Autowired
   private McpToolGrantService                  grantService;
+
+  @Autowired
+  private ObjectProvider<McpToolApprovalStore> approvalStores;
 
   /**
    * How long a card waits for the user's answer, in milliseconds: 5 minutes,
@@ -252,6 +279,83 @@ public class McpToolApprovalService {
     } else { // Timed out
       sendApprovalTimeout(id, conversationId, toolName, toolInput, username, grantRequest);
       throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
+    }
+  }
+
+  /**
+   * Tells whether a call from an outside AI app can wait for its user's
+   * approval on the platform: an add-on keeps such approvals.
+   *
+   * @return true when an approval store is installed
+   */
+  public boolean isOutsideChatApprovalAvailable() {
+    return getApprovalStore() != null;
+  }
+
+  /**
+   * Records a call from an outside AI app that starts waiting for its user's
+   * approval on the platform, before the call is traced as asking for it, so
+   * that the approval exists for whoever reacts to that trace.
+   *
+   * @param id        the call identifier
+   * @param toolName  the MCP tool name
+   * @param toolInput the call input
+   * @param username  the user who approves the call, the one it runs as
+   * @param clientId  the OAuth client id of the outside app, may be null
+   * @return true when the call was recorded, false when the user already has
+   *         a call of this tool waiting
+   * @throws ToolRefusalException  when the store fails to record it: the call
+   *           is refused with a fixed text, its cause logged
+   * @throws IllegalStateException when no approval store is installed
+   */
+  public boolean recordOutsideChatApproval(String id, String toolName, String toolInput, String username, String clientId) {
+    McpToolApprovalStore approvalStore = getRequiredApprovalStore();
+    try {
+      return approvalStore.record(new McpToolWaitingApproval(id, username, toolName, toolInput, clientId, timeout));
+    } catch (RuntimeException e) {
+      log.warn("Approval store failed to record the call '{}' of tool '{}', the call is refused", id, toolName, e);
+      throw new ToolRefusalException(OUTSIDE_CHAT_UNAVAILABLE_EXPLANATION);
+    }
+  }
+
+  /**
+   * Waits for the answer to a call recorded by
+   * {@link #recordOutsideChatApproval(String, String, String, String, String)}:
+   * it checks the store every {@code timeoutCheckInterval}, which tells the
+   * store the call still waits, and sends the caller its progress at each
+   * check when the request carried a progress token. Once {@code timeout} has
+   * passed with no answer, the call is expired, unless an answer came first,
+   * which the call then follows. The store forgets the call once its final
+   * state is read. A check that fails counts as one more check with no answer;
+   * an expiry that fails refuses the call with a fixed text, its cause logged;
+   * a store that fails to forget the call changes nothing to its outcome.
+   * <p>
+   * No monitor is held while waiting: the store is another add-on's, and its
+   * checks read the database.
+   *
+   * @param id          the call identifier
+   * @param toolContext the call's tool context, may be null
+   * @return true when the user approved the call, false when they denied it
+   * @throws UserToolTimeoutException when the call expired with no answer
+   * @throws ToolRefusalException     when the store fails to expire it
+   * @throws IllegalStateException    when no approval store is installed
+   */
+  public boolean awaitOutsideChatApproval(String id, ToolContext toolContext) {
+    McpToolApprovalStore approvalStore = getRequiredApprovalStore();
+    try {
+      McpToolApprovalState state = waitForAnswer(approvalStore, id, toolContext);
+      if (state == McpToolApprovalState.WAITING) {
+        state = expire(approvalStore, id);
+      }
+      if (state == McpToolApprovalState.APPROVED) {
+        return true;
+      } else if (state == McpToolApprovalState.DENIED) {
+        return false;
+      } else {
+        throw new UserToolTimeoutException(OUTSIDE_CHAT_TIMEOUT_EXPLANATION);
+      }
+    } finally {
+      forget(approvalStore, id);
     }
   }
 
@@ -416,6 +520,121 @@ public class McpToolApprovalService {
       log.warn("Standing approval for approval request '{}' couldn't be created: the call is approved once", id, e);
       return null;
     }
+  }
+
+  /**
+   * @param approvalStore the approval store
+   * @param id            the call identifier
+   * @param toolContext   the call's tool context, may be null
+   * @return the call's state once answered, or {@link McpToolApprovalState#WAITING}
+   *         when the wait ended with no answer or was interrupted
+   */
+  private McpToolApprovalState waitForAnswer(McpToolApprovalStore approvalStore, String id, ToolContext toolContext) {
+    long start = System.currentTimeMillis();
+    long elapsed = 0;
+    boolean checkFailed = false;
+    McpToolApprovalState state = McpToolApprovalState.WAITING;
+    while (state == McpToolApprovalState.WAITING && elapsed < timeout) {
+      try {
+        Thread.sleep(Math.min(timeoutCheckInterval, timeout - elapsed));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return McpToolApprovalState.WAITING;
+      }
+      McpToolApprovalState checkedState = null;
+      try {
+        checkedState = approvalStore.check(id);
+      } catch (RuntimeException e) {
+        // a failed check is a check with no answer: the next one may succeed,
+        // and the expiry settles a store that keeps failing
+        if (checkFailed) {
+          log.debug("Approval store failed again to check the call '{}'", id, e);
+        } else {
+          log.warn("Approval store failed to check the call '{}', it keeps waiting", id, e);
+          checkFailed = true;
+        }
+      }
+      state = checkedState == null ? McpToolApprovalState.WAITING : checkedState;
+      elapsed = System.currentTimeMillis() - start;
+      if (state == McpToolApprovalState.WAITING) {
+        sendProgress(toolContext, elapsed);
+      }
+    }
+    return state;
+  }
+
+  /**
+   * @param approvalStore the approval store
+   * @param id            the call identifier
+   * @return the call's final state, as the store settles it
+   * @throws ToolRefusalException when the store fails to expire the call
+   */
+  private McpToolApprovalState expire(McpToolApprovalStore approvalStore, String id) {
+    try {
+      return approvalStore.expire(id);
+    } catch (RuntimeException e) {
+      log.warn("Approval store failed to expire the call '{}', the call is refused", id, e);
+      throw new ToolRefusalException(OUTSIDE_CHAT_UNAVAILABLE_EXPLANATION);
+    }
+  }
+
+  /**
+   * Lets the store forget a call whose final state was read; a failure is
+   * logged and changes nothing to the call's outcome.
+   *
+   * @param approvalStore the approval store
+   * @param id            the call identifier
+   */
+  private void forget(McpToolApprovalStore approvalStore, String id) {
+    try {
+      approvalStore.remove(id);
+    } catch (RuntimeException e) {
+      log.warn("Approval store failed to forget the call '{}'", id, e);
+    }
+  }
+
+  /**
+   * Sends the caller the progress of a waiting call, when its request carried
+   * a progress token: the seconds elapsed out of the seconds of the wait. A
+   * client may reset its own timeout on it; a send that fails, the caller
+   * having gone, never ends the wait.
+   *
+   * @param toolContext the call's tool context, may be null
+   * @param elapsed     the milliseconds waited so far
+   */
+  private void sendProgress(ToolContext toolContext, long elapsed) {
+    Map<String, Object> context = toolContext == null ? null : toolContext.getContext();
+    Object progressToken = context == null ? null : context.get(TOOL_CONTEXT_PROGRESS_TOKEN_KEY);
+    if (progressToken == null || !(context.get(TOOL_CONTEXT_MCP_EXCHANGE_KEY) instanceof McpSyncServerExchange exchange)) {
+      return;
+    }
+    try {
+      exchange.progressNotification(new ProgressNotification(progressToken,
+                                                             elapsed / MILLIS_PER_SECOND,
+                                                             timeout / MILLIS_PER_SECOND,
+                                                             OUTSIDE_CHAT_PROGRESS_MESSAGE));
+    } catch (RuntimeException e) {
+      log.debug("Progress of a call waiting for its approval on the platform could not be sent", e);
+    }
+  }
+
+  /**
+   * @return the installed approval store, or null when none, or several
+   */
+  private McpToolApprovalStore getApprovalStore() {
+    return approvalStores == null ? null : approvalStores.getIfUnique();
+  }
+
+  /**
+   * @return the installed approval store
+   * @throws IllegalStateException when none is installed
+   */
+  private McpToolApprovalStore getRequiredApprovalStore() {
+    McpToolApprovalStore approvalStore = getApprovalStore();
+    if (approvalStore == null) {
+      throw new IllegalStateException("No approval store keeps the approvals of calls from outside AI apps");
+    }
+    return approvalStore;
   }
 
   /**
