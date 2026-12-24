@@ -586,7 +586,7 @@ public class SpaceMcpTool implements McpToolPlugin {
     if (!Space.OPEN.equals(space.getRegistration())) {
       throw new ToolRefusalException("Space '%s' can't be joined directly. If it requires validation use request_to_join_space, otherwise you need an invitation.".formatted(space.getDisplayName()));
     }
-    spaceService.addMember(space, currentUsername);
+    joinAsCurrentUser(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
   }
 
@@ -598,13 +598,10 @@ public class SpaceMcpTool implements McpToolPlugin {
     } else if (spaceService.isPendingUser(space, currentUsername)) {
       throw new ToolRefusalException("You already have a pending join request for space '%s'.".formatted(space.getDisplayName()));
     }
-    if (Space.OPEN.equals(space.getRegistration())) {
-      spaceService.addMember(space, currentUsername);
-    } else if (Space.VALIDATION.equals(space.getRegistration())) {
-      spaceService.addPendingUser(space, currentUsername);
-    } else {
+    if (!Space.OPEN.equals(space.getRegistration()) && !Space.VALIDATION.equals(space.getRegistration())) {
       throw new ToolRefusalException("Space '%s' is invitation-only; you can't request to join it.".formatted(space.getDisplayName()));
     }
+    joinAsCurrentUser(space, currentUsername);
     return toSpaceModel(spaceService, space, currentUsername);
   }
 
@@ -631,6 +628,23 @@ public class SpaceMcpTool implements McpToolPlugin {
                  currentUsername,
                  "You are a member of space '%s' through a group bound to it, and can't leave it. An administrator can remove you from that group.".formatted(space.getDisplayName()));
     return toSpaceModel(spaceService, space, currentUsername);
+  }
+
+  /**
+   * Joins a space as the current user: the space service makes them a member or
+   * a pending user, according to their invitation and the space's registration.
+   *
+   * @param space    the space
+   * @param username the current user
+   * @throws ToolRefusalException when the space is a subspace whose parent the
+   *           user must first be a member of
+   */
+  private void joinAsCurrentUser(Space space, String username) {
+    try {
+      spaceService.joinSpace(space, username);
+    } catch (IllegalAccessException e) {
+      throw new ToolRefusalException("Space '%s' is a subspace: you must be a member of its parent space to join it.".formatted(space.getDisplayName()));
+    }
   }
 
   /**
