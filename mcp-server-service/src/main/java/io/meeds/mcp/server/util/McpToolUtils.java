@@ -31,15 +31,23 @@ import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.commonmark.node.Node;
@@ -54,6 +62,7 @@ import org.springframework.security.oauth2.server.resource.authentication.Bearer
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.util.HtmlUtils;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -122,6 +131,51 @@ public class McpToolUtils {
    * {@code imageBase64}.
    */
   public static final String        BASE64_IMAGE_BOUND_NAME_SUFFIX                = "Base64";
+
+  /** The class of the link a mention is displayed as. */
+  private static final String       MENTION_LINK_CLASS                            = "user-suggester";
+
+  /** The roles of a space a text can mention. */
+  private static final Set<String>  MENTIONED_ROLES                               =
+                                                    Set.of("member", "manager", "redactor", "publisher");
+
+  /** The attributes of a tag; bounded, and stopped by the next tag, so that a broken text is read in one pass. */
+  private static final String       TAG_ATTRIBUTES                                =
+                                                   "((?:[^<>\"']++|\"[^\"]*+\"|'[^']*+'){0,100}+)>";
+
+  /** A code fence of Markdown, or the opening tag of code (group 1) or of a link (its attributes are group 2). */
+  private static final Pattern      CODE_OR_LINK                                  =
+                                                 Pattern.compile("(?:^ {0,3}```)|<(pre|code)\\b[^<>]*+>|<a\\b" + TAG_ATTRIBUTES,
+                                                                 Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+
+  /** A code fence of Markdown, the opening tag of code (group 1), or a tag of another HTML block. */
+  private static final Pattern      CODE_OR_BLOCK                                 =
+                                                  Pattern.compile("(?:^ {0,3}```)|<(pre|code)\\b[^<>]*+>|"
+                                                      + "</?(?:p|div|ul|ol|li|h[1-6]|hr|br|blockquote|table|thead|tbody|tfoot|tr|td|th)\\b[^<>]*+>",
+                                                                  Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+
+  private static final Pattern      CODE_FENCE                                    = Pattern.compile("^ {0,3}```", Pattern.MULTILINE);
+
+  private static final Pattern      PRE_END                                       =
+                                            Pattern.compile("</pre\\s*+>", Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern      CODE_END                                      =
+                                             Pattern.compile("</code\\s*+>", Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern      LINK_END                                      =
+                                             Pattern.compile("</a\\s*+>", Pattern.CASE_INSENSITIVE);
+
+  /**
+   * An attribute of a tag: its name, then its value between double quotes,
+   * between single ones or without. A quote may be written {@code \"}, as a
+   * model that escapes its arguments twice does.
+   */
+  private static final Pattern      ATTRIBUTE                                     =
+                                              Pattern.compile("(?<![\\w:-])([\\w:-]++)\\s*+=\\s*+\\\\*+(?:\"([^\"]*+)\"|'([^']*+)'|([^\\s\"'>]++))");
+
+  /** The address of a user's profile, its query or fragment left out of the username. */
+  private static final Pattern      PROFILE_PATH                                  =
+                                                 Pattern.compile("^[^?#]*/profile/([^/?#\\s%'\"=<>]+)/?(?:[?#].*)?$");
 
   /**
    * Bound name of the argument that carries a base64 file, as the document
@@ -1180,6 +1234,201 @@ public class McpToolUtils {
       log.warn("Error transforming content to markdown (use original content): {}", markdown, e);
       return markdown;
     }
+  }
+
+  /**
+   * Renders the text an agent writes into the HTML the platform stores: a
+   * mention written as its link is stored as the mention, without which nobody
+   * is mentioned, and a line break written as the two characters {@code \n}
+   * between two HTML blocks isn't shown. Code, in HTML or in a fence of
+   * backticks, is left as it is. The rest is rendered by
+   * {@link #markdownToHtml(String)}.
+   *
+   * @param content the text, in HTML or Markdown, may be null or blank
+   * @return the HTML to store
+   */
+  public static String contentToHtml(String content) {
+    return markdownToHtml(linksToMentions(removeEscapedLineBreaks(content), username -> true, true, true));
+  }
+
+  /**
+   * Turns the links of the mentions of a text read from the platform back into
+   * the mentions, {@code @username} or {@code @role:spaceIdentityId}.
+   *
+   * @param content the text, may be null
+   * @return the same text with its mentions
+   */
+  public static String linksToMentions(String content) {
+    return linksToMentions(content, username -> true, true, false);
+  }
+
+  /**
+   * Turns the links of the mentions of some users, and of roles, back into the
+   * mentions, to store again a text that was read with its links. The links of
+   * other users were stored as links, and stay so.
+   *
+   * @param content   the text, may be null
+   * @param mentioned tells the usernames of the users who are mentioned
+   * @return the same text with these mentions
+   */
+  public static String linksToMentions(String content, Predicate<String> mentioned) {
+    return linksToMentions(content, mentioned, true, false);
+  }
+
+  /**
+   * Turns the links of users into {@code @username}, for a text an agent
+   * reads: it is the form a write takes, and has no quotes to escape. The link
+   * of a role stays, since {@code @role:spaceIdentityId} names nothing a
+   * reader knows.
+   *
+   * @param content the text, may be null
+   * @return the same text with its users as {@code @username}
+   */
+  public static String userLinksToMentions(String content) {
+    return linksToMentions(content, username -> true, false, false);
+  }
+
+  /**
+   * Turns links of mentions back into the mentions. A link that tells neither
+   * a user nor a role is left as it is.
+   *
+   * @param content   the text, may be null
+   * @param mentioned tells the usernames whose links are turned back
+   * @param roles     whether the links of roles are turned back
+   * @param skipCode  whether code is left as it is: true for a text an agent
+   *                  writes, false for one read from the platform, which
+   *                  displays the mentions of code as links too
+   * @return the text with these links written as mentions
+   */
+  private static String linksToMentions(String content, Predicate<String> mentioned, boolean roles, boolean skipCode) {
+    if (StringUtils.isBlank(content)) {
+      return content;
+    }
+    StringBuilder text = new StringBuilder();
+    Set<Pattern> missingEnds = new HashSet<>();
+    Matcher tag = CODE_OR_LINK.matcher(content);
+    int copied = 0;
+    int from = 0;
+    while (from <= content.length() && tag.find(from)) {
+      from = tag.end();
+      if (tag.group(2) == null) {
+        from = skipCode ? codeEnd(content, tag, missingEnds) : from;
+        continue;
+      }
+      String mention = toMention(tag.group(2), mentioned, roles);
+      int linkEnd = mention == null ? -1 : endOf(LINK_END, content, from, missingEnds);
+      if (linkEnd >= 0) {
+        text.append(content, copied, tag.start()).append(mention);
+        // a mention ends at a space or at a tag: any other character would be read as part of the name
+        if (linkEnd < content.length() && content.charAt(linkEnd) != '<' && !Character.isWhitespace(content.charAt(linkEnd))) {
+          text.append(' ');
+        }
+        copied = linkEnd;
+        from = linkEnd;
+      }
+    }
+    return text.append(content, copied, content.length()).toString();
+  }
+
+  /**
+   * @param linkAttributes the attributes of a link
+   * @param mentioned      tells the usernames whose links are turned back
+   * @param roles          whether the links of roles are turned back
+   * @return the mention the link displays, null when it displays none or one
+   *         that isn't to be turned back
+   */
+  private static String toMention(String linkAttributes, Predicate<String> mentioned, boolean roles) {
+    Map<String, String> attributes = new HashMap<>();
+    Matcher attribute = ATTRIBUTE.matcher(linkAttributes);
+    while (attribute.find()) {
+      String value = ObjectUtils.firstNonNull(attribute.group(2), attribute.group(3), attribute.group(4));
+      attributes.putIfAbsent(attribute.group(1).toLowerCase(Locale.ROOT),
+                             HtmlUtils.htmlUnescape(StringUtils.stripEnd(value, "\\")));
+    }
+    if (!ArrayUtils.contains(StringUtils.split(attributes.get("class")), MENTION_LINK_CLASS)) {
+      return null;
+    }
+    String role = attributes.get("data-role");
+    if (StringUtils.isNotBlank(role)) {
+      String identityId = attributes.get("data-identity-id");
+      return roles && MENTIONED_ROLES.contains(role) && StringUtils.isNumeric(identityId) ? "@" + role + ":" + identityId : null;
+    }
+    Matcher profile = PROFILE_PATH.matcher(StringUtils.defaultString(attributes.get("href")));
+    return profile.find() && mentioned.test(profile.group(1)) ? "@" + profile.group(1) : null;
+  }
+
+  /**
+   * @param content the text, may be null
+   * @return the text without the line breaks written as the two characters
+   *         {@code \n} or {@code \r} between the tag of an HTML block and the
+   *         next tag or the end, code left as it is
+   */
+  private static String removeEscapedLineBreaks(String content) {
+    if (!Strings.CS.containsAny(content, "\\n", "\\r")) {
+      return content;
+    }
+    StringBuilder text = new StringBuilder();
+    Set<Pattern> missingEnds = new HashSet<>();
+    Matcher tag = CODE_OR_BLOCK.matcher(content);
+    int copied = 0;
+    int from = 0;
+    while (from <= content.length() && tag.find(from)) {
+      from = content.charAt(tag.end() - 1) == '>' && tag.group(1) == null ? tag.end() : codeEnd(content, tag, missingEnds);
+      int next = from;
+      boolean escaped = false;
+      while (next < content.length()) {
+        if (content.startsWith("\\n", next) || content.startsWith("\\r", next)) {
+          escaped = true;
+          next += 2;
+        } else if (Character.isWhitespace(content.charAt(next))) {
+          next++;
+        } else {
+          break;
+        }
+      }
+      if (escaped && content.charAt(from - 1) == '>' && (next == content.length() || content.charAt(next) == '<')) {
+        text.append(content, copied, from).append('\n');
+        copied = next;
+        from = next;
+      }
+    }
+    return text.append(content, copied, content.length()).toString();
+  }
+
+  /**
+   * @param content     a text
+   * @param codeStart   the match of a code fence, or of the opening tag of code
+   *                    in group 1
+   * @param missingEnds the ends already known not to be in the rest of the text
+   * @return the index after the code, or after its start when it has no end
+   */
+  private static int codeEnd(String content, Matcher codeStart, Set<Pattern> missingEnds) {
+    Pattern end = CODE_FENCE;
+    if (codeStart.group(1) != null) {
+      end = "pre".equalsIgnoreCase(codeStart.group(1)) ? PRE_END : CODE_END;
+    }
+    int codeEnd = endOf(end, content, codeStart.end(), missingEnds);
+    return codeEnd < 0 ? codeStart.end() : codeEnd;
+  }
+
+  /**
+   * @param end         what to look for
+   * @param content     a text
+   * @param from        where to start
+   * @param missingEnds the ends already known not to be in the rest of the
+   *                    text, so that it is read once for each
+   * @return the index after the next match, -1 when there is none
+   */
+  private static int endOf(Pattern end, String content, int from, Set<Pattern> missingEnds) {
+    if (missingEnds.contains(end)) {
+      return -1;
+    }
+    Matcher matcher = end.matcher(content);
+    if (matcher.find(from)) {
+      return matcher.end();
+    }
+    missingEnds.add(end);
+    return -1;
   }
 
   /**

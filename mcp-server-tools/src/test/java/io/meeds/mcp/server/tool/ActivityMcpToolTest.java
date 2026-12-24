@@ -1265,4 +1265,54 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     }
   }
 
+  /**
+   * A post and a comment are read with {@code @username}, and still mention
+   * the user once their text is changed, whether the agent writes the mention
+   * or the link it is displayed as.
+   */
+  @Test
+  void anEditedPostOrCommentKeepsItsMentions() throws Exception {
+    ActivityModel post = activityMcpTool.createActivity(null, "Opens at 8:00, ask @mary", null);
+    ActivityCommentModel comment = activityMcpTool.createActivityComment(post.id(), "Thanks @mary", null);
+    String postId = String.valueOf(post.id());
+    String commentId = "comment" + comment.id();
+    String link = activityManager.getActivity(commentId).getTitle();
+    assertTrue(link.contains("user-suggester"), link);
+    assertTrue(post.content().contains("@mary"), post.content());
+    assertFalse(post.content().contains("user-suggester"), post.content());
+    assertTrue(comment.content().contains("@mary"), comment.content());
+
+    activityMcpTool.updateActivity(post.id(), post.content().replace("8:00", "8:30"), null);
+    activityMcpTool.updateComment(comment.id(), comment.content().replace("Thanks", "Hello"));
+    assertMentionsMary(postId);
+    assertMentionsMary(commentId);
+
+    activityMcpTool.updateActivity(post.id(), link, null);
+    activityMcpTool.updateComment(comment.id(), link);
+    assertMentionsMary(postId);
+    assertMentionsMary(commentId);
+    activityMcpTool.deleteActivity(post.id());
+  }
+
+  /**
+   * A post whose date alone changes keeps its mentions.
+   */
+  @Test
+  void aRescheduledPostKeepsItsMentions() throws Exception {
+    ActivityModel scheduled = activityMcpTool.createActivity(null, "Ask @mary tomorrow", futureIso(2));
+
+    activityMcpTool.updateActivity(scheduled.id(), null, futureIso(5));
+
+    assertMentionsMary(String.valueOf(scheduled.id()));
+    activityMcpTool.deleteActivity(scheduled.id());
+  }
+
+  /**
+   * @param activityId a post or a comment, whose saved mentions must hold mary
+   */
+  private void assertMentionsMary(String activityId) {
+    String maryId = identityManager.getOrCreateUserIdentity("mary").getId();
+    ExoSocialActivity stored = activityManager.getActivity(activityId);
+    assertTrue(List.of(stored.getMentionedIds()).contains(maryId), stored.getTitle());
+  }
 }
