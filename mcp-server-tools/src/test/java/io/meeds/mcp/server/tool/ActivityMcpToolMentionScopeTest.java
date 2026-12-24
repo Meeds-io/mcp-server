@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -42,6 +43,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -461,6 +463,30 @@ class ActivityMcpToolMentionScopeTest {
     assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Now ask @john"));
     verify(activityManager, times(1)).updateActivity(activity, true);
     verify(activityManager, times(1)).updateActivity(comment, true);
+  }
+
+  /**
+   * The text of a comment before its edit is kept as it is stored, with its
+   * mentions, not with the links it was read with.
+   * Mutant: the mentions of the stored comment not put back.
+   */
+  @Test
+  void theTextOfACommentBeforeItsEditKeepsItsMentions() throws Exception {
+    Identity john = mock(Identity.class);
+    when(john.getId()).thenReturn("johnId");
+    when(identityManager.getOrCreateUserIdentity("john")).thenReturn(john);
+    ExoSocialActivity comment = new ExoSocialActivityImpl();
+    comment.setId("comment40");
+    comment.setParentId(String.valueOf(ACTIVITY_ID));
+    comment.setTitle("<p>Ask " + profileLink("john") + "</p>");
+    comment.setMentionedIds(new String[] { "johnId" });
+    when(activityManager.getActivity("40")).thenReturn(comment);
+    when(activityManager.isActivityEditable(eq(comment), any())).thenReturn(true);
+
+    updateCommentIgnoringTheAnswer(40L, "Now ask @john");
+
+    verify(activityManager).updateActivity(comment, true);
+    assertEquals("<p>Ask @john</p>", comment.getTemplateParams().get("original_comment"));
   }
 
   /**
