@@ -1996,7 +1996,7 @@
       "name": "join_space",
       "icon": "fa-users",
       "title": "Join a space",
-      "description": "Join a space directly as the current user. Only works for spaces whose registration is open. For spaces requiring validation use request_to_join_space.",
+      "description": "Join a space directly as the current user. Only works for spaces whose registration is open. For spaces requiring validation use request_to_join_space. A subspace accepts only a member of its parent space, an invited user or an administrator of spaces.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2021,7 +2021,7 @@
       "name": "request_to_join_space",
       "icon": "fa-users",
       "title": "Request to join a space",
-      "description": "Send a request to join a space that requires manager validation. If the space is open the current user is added directly.",
+      "description": "Send a request to join a space that requires manager validation. If the space is open the current user is added directly. A subspace accepts only a member of its parent space, an invited user or an administrator of spaces.",
       "input_schema": {
         "type": "object",
         "properties": {
