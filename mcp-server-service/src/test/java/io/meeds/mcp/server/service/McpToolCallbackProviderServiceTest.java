@@ -24,11 +24,14 @@ import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_KIND_PARA
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_USER_NAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_AGENT_CHAIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_AGENT_NAME_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_APPROVED_BY_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_CONVERSATION_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ON_BEHALF_OF_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ORIGIN_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_SPACE_SCOPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_TURN_ID_PARAM;
@@ -46,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -65,6 +69,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -1698,6 +1704,325 @@ class McpToolCallbackProviderServiceTest {
 
   private static UserToolExecution argThatIs(UserToolRequestType type) {
     return org.mockito.ArgumentMatchers.argThat(execution -> execution != null && execution.getToolExecutionType() == type);
+  }
+
+  /**
+   * A call its user approved on the card is traced with who approved it, from
+   * its start on (EXO-98145); the card's own step carries nobody. « Always »
+   * answers the card the same way as « once ». Mutant: the approver of the card
+   * not kept.
+   */
+  @Test
+  void call_approvedOnItsCard_tracesTheApprover() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    answerCard(true);
+
+    toolCallback.call(TOOL_INPUT);
+
+    List<UserToolExecution> traces = traces();
+    assertEquals(List.of(UserToolRequestType.APPROVAL_REQUEST,
+                         UserToolRequestType.TOOL_EXECUTION_START,
+                         UserToolRequestType.TOOL_EXECUTION_FINISHED),
+                 traces.stream().map(UserToolExecution::getToolExecutionType).toList());
+    assertNull(traces.get(0).getApprovedBy());
+    assertEquals(USERNAME, traces.get(1).getApprovedBy());
+    assertEquals(USERNAME, traces.get(2).getApprovedBy());
+    assertNull(traces.get(2).getProposalId());
+    assertNull(traces.get(2).getRunId());
+  }
+
+  /**
+   * An approved call whose tool then fails still says who approved it.
+   */
+  @Test
+  void call_approvedThenFailed_tracesTheApprover() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    ToolCallback failing = uploadCallback(new ThrowingUploadToolPlugin(new IllegalStateException("Mail server unreachable")));
+    answerCard(true);
+
+    assertThrows(IllegalStateException.class, () -> failing.call("{\"image_base64\":\"AA\"}"));
+
+    UserToolExecution last = traces().getLast();
+    assertEquals(UserToolRequestType.TOOL_EXECUTION_ERROR, last.getToolExecutionType());
+    assertEquals(USERNAME, last.getApprovedBy());
+  }
+
+  /**
+   * A card its user declined names no approver, whatever the headers say.
+   */
+  @Test
+  void call_declinedOnItsCard_tracesNoApprover() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(traces().stream().allMatch(trace -> trace.getApprovedBy() == null));
+  }
+
+  /**
+   * A call approved on its card, then refused because the tool was switched
+   * off meanwhile, never ran: no step names an approver. Mutant: the approver
+   * set on the trace as soon as the card is answered.
+   */
+  @Test
+  void call_approvedThenSwitchedOff_tracesNoApprover() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpServerToolService.isAllowedTool(eq(TOOL_METHOD), any())).thenReturn(true, false);
+    answerCard(true);
+
+    assertThrows(IllegalAccessException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertTrue(traces().stream().allMatch(trace -> trace.getApprovedBy() == null));
+  }
+
+  /**
+   * An approved proposal its precheck refuses never ran either: the refusal
+   * names no approver.
+   */
+  @Test
+  void call_approvedProposalRefusedByItsPrecheck_tracesNoApprover() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    refusingPrecheck();
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertEquals("forms.plan.mismatch", e.getMessage());
+    UserToolExecution last = traces().getLast();
+    assertEquals(UserToolRequestType.TOOL_EXECUTION_ERROR, last.getToolExecutionType());
+    assertNull(last.getApprovedBy());
+  }
+
+  /**
+   * An approved proposal that a standing approval also covers is traced with
+   * both: the approval that let it run, and the person who approved it, who
+   * isn't the user of the call.
+   */
+  @Test
+  void call_approvedProposalUnderAGrant_tracesTheGrantAndTheApprover() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    McpToolGrant grant = McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.USER).build();
+    when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
+
+    toolCallback.call(TOOL_INPUT);
+
+    UserToolExecution last = traces().getLast();
+    assertEquals(UserToolRequestType.TOOL_EXECUTION_FINISHED, last.getToolExecutionType());
+    assertEquals(USERNAME, last.getUsername());
+    assertEquals("mary", last.getApprovedBy());
+    assertEquals(42L, last.getProposalId());
+    assertEquals(9L, last.getRunId());
+    assertEquals(7L, last.getGrantId());
+  }
+
+  /**
+   * A call run under a standing approval alone names no approver.
+   */
+  @Test
+  void call_coveredByGrantAlone_tracesNoApprover() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    McpToolGrant grant = McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.USER).build();
+    when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant);
+
+    toolCallback.call(TOOL_INPUT);
+
+    assertNull(traces().getLast().getApprovedBy());
+  }
+
+  /**
+   * None of the three headers lets a call run, alone or together, the approver
+   * being the user of the call or somebody else: without a grant the user is
+   * still asked, and their « no » stops it. Mutant: the card skipped when a
+   * header is there.
+   *
+   * @param proposalId the proposal header, null for none
+   * @param approvedBy the approver header, null for none
+   * @param runId the run header, null for none
+   */
+  @ParameterizedTest
+  @CsvSource({ "42,,", ",john,", ",mary,", ",,9", "42,john,", "42,mary,", "42,john,9", "42,mary,9" })
+  void call_approvalHeaders_neverLetACallRun(String proposalId, String approvedBy, String runId) {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID), proposalId, approvedBy, runId);
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService).requestApproval(any(),
+                                                   any(),
+                                                   any(),
+                                                   any(),
+                                                   any(),
+                                                   eq(USERNAME),
+                                                   any(),
+                                                   anyBoolean(),
+                                                   any());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * Nor do they let an agent account write without its own grant.
+   *
+   * @param proposalId the proposal header, null for none
+   * @param approvedBy the approver header, null for none
+   * @param runId the run header, null for none
+   */
+  @ParameterizedTest
+  @CsvSource({ "42,,", ",mary,", ",,9", "42,mary,9", "42,agent-mail,9" })
+  void call_approvalHeaders_neverLetAnAgentWriteUngranted(String proposalId, String approvedBy, String runId) {// NOSONAR
+    bindAgentAccount();
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    addAgentAccountHeaders(request);
+    addApprovalHeaders(request, proposalId, approvedBy, runId);
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+    assertTrue(traces().stream().allMatch(trace -> trace.getApprovedBy() == null));
+  }
+
+  /**
+   * Nor do they for a tool that requires approval when the client's token holds
+   * the plain write scope, which skips the approval branch: the agent account
+   * still needs its own grant. Mutant: that check skipped when an approver is
+   * named.
+   */
+  @Test
+  void call_approvalHeaders_neverLetAnAgentWriteUnderAPlainWriteScope() {// NOSONAR
+    bindAgentAccount();
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isApprovalGatedTool(TOOL_METHOD)).thenReturn(true);
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    addAgentAccountHeaders(request);
+    addApprovalHeaders(request);
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * Nor for a tool set to always ask, whose definition requires no approval:
+   * the card is shown. Mutant: that setting ignored when an approver is named.
+   */
+  @Test
+  void call_approvalHeaders_neverReplaceTheCardOfAnAlwaysAskTool() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    lenient().when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isAlwaysAsk(TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A card kept for later, or left unanswered, names no approver, whatever the
+   * headers say.
+   */
+  @Test
+  void call_cardKeptOrExpired_tracesNoApprover() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    when(mcpToolApprovalService.requestApproval(any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                anyBoolean(),
+                                                any())).thenThrow(new UserToolKeptException(McpToolApprovalService.KEPT_RESULT))
+                                                       .thenThrow(new UserToolTimeoutException("No answer in time"));
+
+    assertThrows(UserToolKeptException.class, () -> toolCallback.call(TOOL_INPUT));
+    // a call clears the current user when it ends
+    ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
+    assertThrows(UserToolTimeoutException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    List<UserToolExecution> traces = traces();
+    assertTrue(traces.stream().anyMatch(trace -> trace.getToolExecutionType() == UserToolRequestType.APPROVAL_KEPT));
+    assertTrue(traces.stream().anyMatch(trace -> trace.getToolExecutionType() == UserToolRequestType.APPROVAL_TIMEOUT));
+    assertTrue(traces.stream().allMatch(trace -> trace.getApprovedBy() == null));
+  }
+
+  /**
+   * The person who approves the call on its card is the one traced, not the
+   * one a header names.
+   */
+  @Test
+  void call_approvedOnItsCard_winsOverTheHeader() {// NOSONAR
+    addApprovalHeaders(bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID));
+    answerCard(true);
+
+    toolCallback.call(TOOL_INPUT);
+
+    assertEquals(USERNAME, traces().getLast().getApprovedBy());
+  }
+
+  /**
+   * The three headers of a caller that isn't the internal client are ignored.
+   */
+  @Test
+  void call_approvalHeadersIgnoredOutsideTheInternalGate() {// NOSONAR
+    addApprovalHeaders(bindRequest("forged-context-id", CONVERSATION_ID));
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+
+    toolCallback.call(TOOL_INPUT);
+
+    UserToolExecution last = traces().getLast();
+    assertEquals(UserToolRequestType.TOOL_EXECUTION_FINISHED, last.getToolExecutionType());
+    assertNull(last.getApprovedBy());
+    assertNull(last.getProposalId());
+    assertNull(last.getRunId());
+  }
+
+  /**
+   * Answers the card of the next call.
+   *
+   * @param approved the answer
+   */
+  private void answerCard(boolean approved) {
+    when(mcpToolApprovalService.requestApproval(any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                any(),
+                                                anyBoolean(),
+                                                any())).thenReturn(approved);
+  }
+
+  /**
+   * @return every step traced so far, in order
+   */
+  private List<UserToolExecution> traces() {
+    ArgumentCaptor<UserToolExecution> traces = ArgumentCaptor.forClass(UserToolExecution.class);
+    verify(mcpToolApprovalService, atLeastOnce()).traceToolExecution(traces.capture());
+    return traces.getAllValues();
+  }
+
+  /**
+   * Adds the headers of an approved proposal, approved by somebody else than
+   * the user of the call.
+   *
+   * @param request the request
+   */
+  private static void addApprovalHeaders(MockHttpServletRequest request) {
+    addApprovalHeaders(request, "42", "mary", "9");
+  }
+
+  private static void addApprovalHeaders(MockHttpServletRequest request, String proposalId, String approvedBy, String runId) {
+    Map<String, String> headers = new HashMap<>();
+    headers.put(TOOL_CONTEXT_PROPOSAL_ID_PARAM, proposalId);
+    headers.put(TOOL_CONTEXT_APPROVED_BY_PARAM, approvedBy);
+    headers.put(TOOL_CONTEXT_RUN_ID_PARAM, runId);
+    headers.forEach((name, value) -> {
+      if (value != null) {
+        request.addHeader(name, value);
+      }
+    });
   }
 
   /**

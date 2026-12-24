@@ -244,6 +244,29 @@ public class McpToolUtils {
    */
   public static final String        TOOL_CONTEXT_SPACE_SCOPE_PARAM                 = "spaceScope";
 
+  /**
+   * Header of the internal client: the id of the approved proposal the call
+   * runs, absent for any other call. Trusted under the same gate as
+   * {@link #TOOL_CONTEXT_USER_NAME_PARAM}, and only copied into the trace of
+   * the call: it never lets a call run.
+   */
+  public static final String        TOOL_CONTEXT_PROPOSAL_ID_PARAM                = "proposalId";
+
+  /**
+   * Header of the internal client: the login of the person who approved the
+   * proposal {@link #TOOL_CONTEXT_PROPOSAL_ID_PARAM} names, who may not be the
+   * user of the call. Trusted and used as that header is, and ignored without
+   * it.
+   */
+  public static final String        TOOL_CONTEXT_APPROVED_BY_PARAM                = "approvedBy";
+
+  /**
+   * Header of the internal client: the id of the agent run the call was made
+   * in, absent when it was made in none. Trusted and used as
+   * {@link #TOOL_CONTEXT_PROPOSAL_ID_PARAM} is.
+   */
+  public static final String        TOOL_CONTEXT_RUN_ID_PARAM                     = "runId";
+
   public static final String        TOOL_CONTEXT_ID                               = UUID.randomUUID().toString();
 
   public static final String        TOOL_READ_SCOPE                               = "mcp.tools.read";
@@ -320,6 +343,30 @@ public class McpToolUtils {
 
   /** Event parameter: what triggered the call. */
   public static final String        AI_AGENT_TOOL_ORIGIN_PARAM                    = "origin";
+
+  /**
+   * Event parameter: the login of the person who approved this very call, on
+   * its card or by approving the proposal it runs. Told from the start of the
+   * tool on: absent when nobody approved the call, on its earlier steps, and
+   * for a call approved, then refused before it ran. Not
+   * {@link #AI_AGENT_TOOL_APPROVED_PARAM}, which is the answer to a card.
+   */
+  public static final String        AI_AGENT_TOOL_APPROVED_BY_PARAM               = "approvedBy";
+
+  /**
+   * Event parameter: the approved proposal the call was made for, on every step
+   * traced for the call, a refusal included; absent for none, and from the
+   * events the approval service itself sends for a card's request, answer and
+   * end. It doesn't say that the call was
+   * approved or ran: {@link #AI_AGENT_TOOL_APPROVED_BY_PARAM} does.
+   */
+  public static final String        AI_AGENT_TOOL_PROPOSAL_ID_PARAM               = "proposalId";
+
+  /**
+   * Event parameter: the agent run the call was made in, told on the same steps
+   * as {@link #AI_AGENT_TOOL_PROPOSAL_ID_PARAM}, with or without a proposal.
+   */
+  public static final String        AI_AGENT_TOOL_RUN_ID_PARAM                    = "runId";
 
   /** Event parameter: the argument limit kind the card may offer. */
   public static final String        AI_AGENT_TOOL_GRANT_CONSTRAINT_KIND_PARAM     = "grantConstraintKind";
@@ -1100,6 +1147,66 @@ public class McpToolUtils {
   public static boolean isCurrentCallRetry() {
     HttpServletRequest request = getInternalToolCallRequest();
     return request != null && StringUtils.isNotBlank(request.getHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM));
+  }
+
+  /**
+   * Resolves the approved proposal the current Tool call runs, from the
+   * {@link #TOOL_CONTEXT_PROPOSAL_ID_PARAM} header of the internal client only
+   * ({@link #getInternalToolCallRequest()}). It is only told on the
+   * {@code ai-agent-tool-execution} event, and never decides a grant, an
+   * approval or an identity.
+   *
+   * @return the proposal id, or null when the call isn't the internal
+   *         client's, runs no proposal or names an invalid one
+   */
+  public static Long getCurrentProposalId() {
+    return getInternalIdHeader(TOOL_CONTEXT_PROPOSAL_ID_PARAM);
+  }
+
+  /**
+   * Resolves who approved the proposal the current Tool call runs, from the
+   * {@link #TOOL_CONTEXT_APPROVED_BY_PARAM} header, read and used as
+   * {@link #getCurrentProposalId()} is.
+   *
+   * @return the login of the approver, or null when unknown or when the call
+   *         names no proposal
+   */
+  public static String getCurrentProposalApprover() {
+    if (getCurrentProposalId() == null) {
+      return null;
+    }
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request == null ? null : StringUtils.trimToNull(request.getHeader(TOOL_CONTEXT_APPROVED_BY_PARAM));
+  }
+
+  /**
+   * Resolves the agent run the current Tool call is made in, from the
+   * {@link #TOOL_CONTEXT_RUN_ID_PARAM} header, read and used as
+   * {@link #getCurrentProposalId()} is.
+   *
+   * @return the run id, or null when unknown
+   */
+  public static Long getCurrentRunId() {
+    return getInternalIdHeader(TOOL_CONTEXT_RUN_ID_PARAM);
+  }
+
+  /**
+   * @param name a header of the internal client holding a technical id
+   * @return the id, or null when the call isn't the internal client's or the
+   *         header is missing or isn't a positive number
+   */
+  private static Long getInternalIdHeader(String name) {
+    HttpServletRequest request = getInternalToolCallRequest();
+    String value = request == null ? null : StringUtils.trimToNull(request.getHeader(name));
+    if (value == null) {
+      return null;
+    }
+    try {
+      long id = Long.parseLong(value);
+      return id > 0 ? id : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /**
