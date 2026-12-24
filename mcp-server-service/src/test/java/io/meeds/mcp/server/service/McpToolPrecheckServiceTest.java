@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.service;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +40,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
 
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
+import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
 
 @ExtendWith(MockitoExtension.class)
@@ -108,6 +110,81 @@ class McpToolPrecheckServiceTest {
 
     assertTrue(e.getMessage().contains("could not be checked"), e.getMessage());
     assertFalse(e.getMessage().contains("connection refused"), e.getMessage());
+  }
+
+  /**
+   * A call that came with no state is not compared, nor is a tool no precheck
+   * supports.
+   */
+  @Test
+  void checkTargetUnchanged_noStateOrNoPrecheck_letsTheCallThrough() {
+    McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+    McpToolPrecheckService service = new McpToolPrecheckService(prechecks);
+
+    service.checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, null);
+    service.checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, " ");
+    service.checkTargetUnchanged(TOOL, null, USERNAME, "s1");
+
+    verify(precheck, never()).checkTargetUnchanged(any(), any(), any(), any());
+  }
+
+  /**
+   * A changed target refuses the call with the start ai recognises, followed by
+   * the precheck's own message. Mutant: refused as a precheck's refusal.
+   */
+  @Test
+  void checkTargetUnchanged_changed_isRefusedAsOutdated() {
+    McpToolCallPrecheck precheck = precheck(true);
+    doThrow(new IllegalArgumentException("Read it again.")).when(precheck).checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, "s1");
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+    McpToolPrecheckService service = new McpToolPrecheckService(prechecks);
+
+    UserToolOutdatedException e = assertThrows(UserToolOutdatedException.class,
+                                               () -> service.checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, "s1"));
+
+    assertEquals("Tool execution outdated. Read it again.", e.getMessage());
+    service.checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, "s2");
+  }
+
+  /**
+   * A comparison that fails, or can't read the arguments, refuses the call
+   * without the failure's text. Mutant: the failure lets the call run.
+   */
+  @Test
+  void checkTargetUnchanged_failure_refusesTheCall() {
+    McpToolCallPrecheck precheck = precheck(true);
+    doThrow(new IllegalStateException("connection refused")).when(precheck).checkTargetUnchanged(any(), any(), any(), any());
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+    McpToolPrecheckService service = new McpToolPrecheckService(prechecks);
+
+    McpToolPrecheckRefusedException e = assertThrows(McpToolPrecheckRefusedException.class,
+                                                     () -> service.checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, "s1"));
+
+    assertTrue(e.getMessage().contains("could not be checked"), e.getMessage());
+    assertFalse(e.getMessage().contains("connection refused"), e.getMessage());
+    assertThrows(McpToolPrecheckRefusedException.class, () -> service.checkTargetUnchanged(TOOL, null, USERNAME, "s1"));
+  }
+
+  /**
+   * A precheck written before targets were compared compares nothing.
+   */
+  @Test
+  void checkTargetUnchanged_byDefault_letsTheCallThrough() {
+    McpToolCallPrecheck precheck = new McpToolCallPrecheck() {
+      @Override
+      public boolean supports(String toolName) {
+        return true;
+      }
+
+      @Override
+      public void check(String toolName, Map<String, Object> arguments, String username) {
+        throw new IllegalArgumentException("not this one");
+      }
+    };
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+
+    assertDoesNotThrow(() -> new McpToolPrecheckService(prechecks).checkTargetUnchanged(TOOL, ARGUMENTS, USERNAME, "s1"));
   }
 
   /**
