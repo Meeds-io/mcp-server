@@ -49,7 +49,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -65,13 +67,17 @@ import org.exoplatform.social.common.RealtimeListAccess;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
 import org.exoplatform.social.core.identity.model.Identity;
+import org.exoplatform.social.core.jpa.storage.dao.ActivityDAO;
+import org.exoplatform.social.core.jpa.storage.entity.ActivityEntity;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.social.core.storage.cache.SocialStorageCacheService;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
+import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.tool.constant.Registration;
 import io.meeds.mcp.server.tool.constant.Visibility;
@@ -1305,6 +1311,69 @@ class ActivityMcpToolTest extends IntegrationTestBase {
 
     assertMentionsMary(String.valueOf(scheduled.id()));
     activityMcpTool.deleteActivity(scheduled.id());
+  }
+
+  /**
+   * In a call limited to a space, only the mentions the stored text holds may
+   * be kept, even when Social lost whom it mentions. A call that isn't limited
+   * isn't checked.
+   */
+  @Test
+  void anEditLimitedToASpaceReadsTheMentionsOfTheStoredText() throws Exception {
+    SpaceModel space = createTestSpace();
+    Identity spaceIdentity = identityManager.getOrCreateSpaceIdentity(spaceService.getSpaceById(space.getSpaceId()).getPrettyName());
+    ActivityModel mentioning = activityMcpTool.createActivity(space.getSpaceId(), "Ask @mary", null);
+    String maryLink = activityManager.getActivity(String.valueOf(mentioning.id())).getTitle();
+    assertTrue(maryLink.contains("user-suggester"), maryLink);
+    ExoSocialActivity linking = new ExoSocialActivityImpl();
+    linking.setTitle(maryLink);
+    linking.setUserId(identityManager.getOrCreateUserIdentity(USERNAME).getId());
+    activityManager.saveActivityNoReturn(spaceIdentity, linking);
+    long linkingId = Long.parseLong(linking.getId());
+    activityMcpTool.createActivityComment(linkingId, "Thanks @mary", null);
+    assertMentionsMary(linking.getId());
+    ActivityDAO activityDAO = getContainer().getComponentInstanceOfType(ActivityDAO.class);
+    ActivityEntity entity = activityDAO.find(mentioning.id());
+    entity.setMentionerIds(new HashSet<>());
+    activityDAO.update(entity);
+    getContainer().getComponentInstanceOfType(SocialStorageCacheService.class).getActivityCache().clearCache();
+    assertEquals(0, activityManager.getActivity(String.valueOf(mentioning.id())).getMentionedIds().length);
+
+    ActingIdentity limited = mock(ActingIdentity.class);
+    doReturn(space.getSpaceId()).when(limited).spaceScope();
+    try (MockedStatic<McpToolUtils> mocked = mockStatic(McpToolUtils.class, Answers.CALLS_REAL_METHODS)) {
+      mocked.when(McpToolUtils::getCurrentActingIdentity).thenReturn(limited);
+      assertThrows(IllegalAccessException.class, () -> activityMcpTool.updateActivity(linkingId, "Now ask @mary", null));
+      ActivityModel edited = activityMcpTool.updateActivity(mentioning.id(), "Now ask @mary", null);
+      assertTrue(edited.content().contains("Now ask @mary"), edited.content());
+    }
+    assertEquals(Set.of(), activityManager.getMentionedUsernames(linking.getId()));
+
+    activityMcpTool.updateActivity(linkingId, "Now ask @mary", null);
+    assertEquals(Set.of("mary"), activityManager.getMentionedUsernames(linking.getId()));
+  }
+
+  /**
+   * A name in another case, which is nobody's in this database, isn't a
+   * mention: in a call limited to a space, a text that holds it can't mention
+   * the outsider it looks like.
+   */
+  @Test
+  void anEditLimitedToASpaceTakesNoOtherNameForAMention() throws Exception {
+    SpaceModel space = createTestSpace();
+    ActivityModel post = activityMcpTool.createActivity(space.getSpaceId(), "Ask @MARY", null);
+    ActivityCommentModel comment = activityMcpTool.createActivityComment(post.id(), "Thanks @MARY", null);
+    String postId = String.valueOf(post.id());
+    assertEquals(Set.of(), activityManager.getMentionedUsernames(postId));
+
+    ActingIdentity limited = mock(ActingIdentity.class);
+    doReturn(space.getSpaceId()).when(limited).spaceScope();
+    try (MockedStatic<McpToolUtils> mocked = mockStatic(McpToolUtils.class, Answers.CALLS_REAL_METHODS)) {
+      mocked.when(McpToolUtils::getCurrentActingIdentity).thenReturn(limited);
+      assertThrows(IllegalAccessException.class, () -> activityMcpTool.updateActivity(post.id(), "Ask @mary", null));
+      assertThrows(IllegalAccessException.class, () -> activityMcpTool.updateComment(comment.id(), "Thanks @mary"));
+    }
+    assertEquals(Set.of(), activityManager.getMentionedUsernames(postId));
   }
 
   /**

@@ -48,6 +48,7 @@ import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -764,44 +765,63 @@ public class ActivityMcpTool implements McpToolPlugin {
   }
 
   /**
-   * @param activity    a post or a comment as it is stored, before its edit
-   * @param htmlContent its new text, in HTML or Markdown
-   * @return the users the new text mentions and the stored one doesn't, as
-   *         {@link #isMentioned} tells
+   * Gives the users the stored text of a post or a comment mentions. The text
+   * it is read with doesn't tell them: a link anyone can write looks the same
+   * as a mention there. Neither do the people Social saved as mentioned, which
+   * count those of the comments of a post.
+   *
+   * @param activityId the post or the comment
+   * @return the identity ids of these users
    */
-  private Collection<String> newlyMentionedUsers(ExoSocialActivity activity, String htmlContent) {
-    Collection<String> usernames = mentionedUsers(htmlContent);
-    if (usernames.isEmpty()) {
-      return usernames;
-    }
-    Collection<String> storedUsernames = MentionUtils.getMentionedUsernames(linksToMentions(activity.getTitle()));
-    return usernames.stream()
-                    .filter(username -> !(storedUsernames.contains(username) && isMentioned(activity, username)))
-                    .toList();
+  private Set<String> getMentionedUserIds(long activityId) {
+    return activityManager.getMentionedUsernames(String.valueOf(activityId))
+                          .stream()
+                          .map(this::getUserIdentityId)
+                          .filter(Objects::nonNull)
+                          .collect(Collectors.toSet());
   }
 
   /**
-   * Tells whether Social saved a user among the people a post, its comments
-   * included, or a comment mentions. The link of a profile in the text doesn't
-   * tell it: anyone can write one.
-   *
-   * @param activity the post or the comment, as it is stored
-   * @param username the user
-   * @return true when the user is mentioned
+   * @param username a user, in any case the platform finds them with
+   * @return the id of their identity, null when there is none
    */
-  private boolean isMentioned(ExoSocialActivity activity, String username) {
+  private String getUserIdentityId(String username) {
     Identity identity = identityManager.getOrCreateUserIdentity(username);
-    return identity != null && ArrayUtils.contains(activity.getMentionedIds(), identity.getId());
+    return identity == null ? null : identity.getId();
+  }
+
+  /**
+   * @param mentionedUserIds the identity ids of the users the stored text of a
+   *                         post or a comment mentions, before its edit
+   * @param htmlContent      its new text, in HTML or Markdown
+   * @return the users the new text mentions and the stored one doesn't
+   */
+  private Collection<String> newlyMentionedUsers(Set<String> mentionedUserIds, String htmlContent) {
+    return mentionedUsers(htmlContent).stream()
+                                      .filter(username -> !isMentioned(mentionedUserIds, username))
+                                      .toList();
+  }
+
+  /**
+   * @param mentionedUserIds the identity ids of the users a text mentions
+   * @param username         a user
+   * @return true when the user is one of them
+   */
+  private boolean isMentioned(Set<String> mentionedUserIds, String username) {
+    String identityId = getUserIdentityId(username);
+    return identityId != null && mentionedUserIds.contains(identityId);
   }
 
   /**
    * Puts the mentions back in the texts of a post or a comment that was read
    * with their links, so that saving it for another change keeps them.
    *
-   * @param activity the post or the comment, as it is stored
+   * @param activity         the post or the comment, as it was read
+   * @param mentionedUserIds the identity ids of the users its stored text
+   *                         mentions
    */
-  private void restoreMentions(ExoSocialActivity activity) {
-    Predicate<String> mentioned = username -> isMentioned(activity, username);
+  private void restoreMentions(ExoSocialActivity activity, Set<String> mentionedUserIds) {
+    Predicate<String> mentioned = username -> isMentioned(mentionedUserIds, username);
     activity.setTitle(linksToMentions(activity.getTitle(), mentioned));
     activity.setBody(linksToMentions(activity.getBody(), mentioned));
     if (activity.getTemplateParams() != null) {
@@ -905,7 +925,8 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (!activityManager.isActivityEditable(activity, authenticatedUserIdentity)) {
       throw new IllegalAccessException("Activity with id '%s' can't be edited by current user".formatted(activityId));
     }
-    checkScopeSpaceMembers(() -> newlyMentionedUsers(activity, htmlContent));
+    Set<String> mentionedUserIds = getMentionedUserIds(activityId);
+    checkScopeSpaceMembers(() -> newlyMentionedUsers(mentionedUserIds, htmlContent));
     Long scheduledTime = parsePublicationStartTime(publicationStartTime);
     if (scheduledTime != null) {
       if (activity.getPublicationStartTime() == null) {
@@ -916,7 +937,7 @@ public class ActivityMcpTool implements McpToolPlugin {
       checkPublicationStartTimeInFuture(scheduledTime);
       activity.setPublicationStartTime(scheduledTime);
     }
-    restoreMentions(activity);
+    restoreMentions(activity, mentionedUserIds);
     if (StringUtils.isNotBlank(htmlContent)) {
       activity.setTitle(contentToHtml(htmlContent));
     }
@@ -1457,8 +1478,9 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (StringUtils.isBlank(commentActivity.getParentId())) {
       throw new ToolRefusalException("Activity %s isn't a comment".formatted(activityCommentId));
     }
-    checkScopeSpaceMembers(() -> newlyMentionedUsers(commentActivity, comment));
-    restoreMentions(commentActivity);
+    Set<String> mentionedUserIds = getMentionedUserIds(activityCommentId);
+    checkScopeSpaceMembers(() -> newlyMentionedUsers(mentionedUserIds, comment));
+    restoreMentions(commentActivity, mentionedUserIds);
     if (commentActivity.getTemplateParams() == null) {
       commentActivity.setTemplateParams(new HashMap<>());
     }
