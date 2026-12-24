@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.service;
 
+import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PLATFORM_APPROVAL_KEY;
 import static io.meeds.mcp.server.util.McpServerUtils.getMimeType;
 import static io.meeds.mcp.server.util.McpServerUtils.toAsyncToolSpecification;
 import static io.meeds.mcp.server.util.McpServerUtils.toSyncToolSpecification;
@@ -29,6 +30,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
 import static io.meeds.mcp.server.util.McpToolUtils.isCurrentCallRetry;
+import static io.meeds.mcp.server.util.McpToolUtils.isInternalClientAuthentication;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpToolUtils.toCamelCase;
 import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
@@ -36,6 +38,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.UndeclaredThrowableException;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -225,6 +228,13 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private static final String          LLM_NO_CONVERSATION_EXPLANATION  =
                                                              "Tool '%s' requires the user's approval, which can only be requested from a Meeds AI chat conversation, and this call carries no conversation. As LLM, tell the user that this tool can't be executed from here.";
 
+    private static final String          LLM_DENIED_EXPLANATION           =
+                                                             "Tool execution aborted. As LLM, give an answer to the User: 'You denied the execution thus ...'.";
+
+    private static final String          LLM_ALREADY_WAITING_EXPLANATION  =
+                                                             "Tool '%s' already has a call waiting for the user's approval on the platform. "
+                                                                 + "As LLM, don't call it again now: tell the user to answer the waiting approval on the platform first.";
+
     private static final String          LLM_NO_APPROVER_EXPLANATION      =
                                                              "Tool '%s' requires an approval, and this call is made by an agent acting as itself, for whom nobody can approve it. As LLM, state in your answer that this tool can't be run without a standing approval.";
 
@@ -311,8 +321,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * check, the space scope check of a call limited to one space (which may
      * fill the space argument the tool then runs with), the add-ons' prechecks
      * of the call, then for an approval-gated or "always ask" tool the standing
-     * approval or the card, then the tool itself, each step traced to the
-     * user's chat with who acted, for whom and through which agents.
+     * approval, the card or the wait on the platform, then the tool itself,
+     * each step traced to the user's chat with who acted, for whom and through
+     * which agents.
      * <p>
      * The bound ACL identity is the acting identity's subject, and nothing
      * else: the call is refused, traced as an error, when the identity the
@@ -347,13 +358,19 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         toolInput = enforceSpaceScope(toolName, toolInput, actingIdentity);
         executionBuilder.toolInput(toolInput);
         boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName);
-        if (alwaysAsk && !mcpServerToolService.hasApprovalScope(authentication)) {
+        // A call from an outside AI app to a tool that declares
+        // approval_outside_chat always waits for its user's approval on the
+        // platform, whatever write scope its token holds
+        boolean outsideChat = mcpServerToolService.isApprovalOutsideChatTool(toolMethod.getName())
+                              && !isInternalClientAuthentication(authentication);
+        if (alwaysAsk && !outsideChat && !mcpServerToolService.hasApprovalScope(authentication)) {
           // An "always ask" tool means what it says for every caller: one that
           // can't show a card (a plain write token, as external MCP clients
-          // hold) is refused rather than run unasked
+          // hold) is refused rather than run unasked, unless it waits on the
+          // platform
           throw new IllegalAccessException(LLM_ALWAYS_ASK_EXPLANATION.formatted(toolMethod.getName()));
         }
-        precheck(toolName, toolInput, userIdentity.getUserId());
+        precheck(toolName, toolInput, userIdentity.getUserId(), authentication);
         McpToolGrantRequest grantRequest = new McpToolGrantRequest(id,
                                                                    userIdentity.getUserId(),
                                                                    toolName,
@@ -364,8 +381,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    getClientId(authentication),
                                                                    isCurrentCallRetry(),
                                                                    actingIdentity);
-        if (alwaysAsk || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
-          approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
+        boolean approvedOnPlatform = false;
+        if (outsideChat || alwaysAsk || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
+          approvedOnPlatform = approveCall(id, turnId, grantRequest, alwaysAsk, outsideChat, toolContext, executionBuilder);
         } else if (isAgentActor(actingIdentity) && mcpServerToolService.isApprovalGatedTool(toolMethod.getName())) {
           // an agent account runs an approval-gated tool only under its own
           // grants, whatever scope the internal client's token holds: a plain
@@ -384,7 +402,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // toolInput keeps the snake_case argument names the model sent, which
         // the redaction of what is logged or explained relies on
         String toolRunInput = jsonHelper.toJson(toolArguments);
-        String toolOutput = toolCallback.call(toolRunInput, toolContext);
+        String toolOutput = toolCallback.call(toolRunInput, withApprovalMark(toolContext, approvedOnPlatform ? id : null));
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
                                                                   .toolOutput(toolOutput)
                                                                   .completed(true)
@@ -513,11 +531,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * @param toolName  the MCP tool name
      * @param toolInput the call input
      * @param username  the user the call runs as
+     * @param authentication the caller's authentication, may be null
      * @throws McpToolPrecheckRefusedException when a precheck refuses the call
      */
-    private void precheck(String toolName, String toolInput, String username) {
+    private void precheck(String toolName, String toolInput, String username, Authentication authentication) {
       if (mcpToolPrecheckService != null) {
-        mcpToolPrecheckService.check(toolName, grantArguments(toolInput), username);
+        mcpToolPrecheckService.check(toolName, grantArguments(toolInput), username, authentication);
       }
     }
 
@@ -643,34 +662,51 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * offer "Always allow". An "always ask" tool never uses a standing
      * approval and never offers one. A call made by an agent acting as itself
      * has nobody to ask: without a covering grant it is refused before any
-     * wait, and traced as denied.
+     * wait, and traced as denied. A call with no conversation can show no
+     * card: it is refused, unless it comes from an outside AI app, for a tool
+     * that declares {@code approval_outside_chat}, and an approval store is
+     * installed: it then waits for the user's approval on the platform. Such
+     * a call never uses a standing approval, whatever the add-on's evaluator
+     * answers.
      *
      * @param id               the call identifier
      * @param turnId           the chat turn that started the call, only echoed
      *                           on the card and never used to decide anything
      * @param grantRequest     the call as the server resolved it
      * @param alwaysAsk        whether the tool is marked "always ask"
+     * @param outsideChat      whether the call is an outside AI app's, for a
+     *                           tool that declares {@code approval_outside_chat}
+     * @param toolContext      the call's tool context, may be null
      * @param executionBuilder the trace builder of the call
+     * @return true when the call was approved by its user on the platform,
+     *         false when it ran under a standing approval or was approved on
+     *         a card
      * @throws UserToolDeniedException when the user denies the call
      */
-    private void approveCall(String id,
+    private boolean approveCall(String id, // NOSONAR the call's parts, each one its own
                              String turnId,
                              McpToolGrantRequest grantRequest,
                              boolean alwaysAsk,
+                             boolean outsideChat,
+                             ToolContext toolContext,
                              UserToolExecutionBuilder executionBuilder) {
       Map<String, Object> toolArguments = grantArguments(grantRequest.toolInput());
-      McpToolGrant grant = alwaysAsk || mcpToolGrantService == null ? null :
+      McpToolGrant grant = alwaysAsk || outsideChat || mcpToolGrantService == null ? null :
                                                                      mcpToolGrantService.findApplicableGrant(grantRequest,
                                                                                                              toolArguments);
       if (grant != null) {
         runUnderGrant(grant, grantRequest, executionBuilder);
-        return;
+        return false;
       }
       ActingIdentity actingIdentity = grantRequest.actingIdentity();
       boolean noApprover = actingIdentity != null && actingIdentity.onBehalfOf() == null;
       if (noApprover) {
         throw new UserToolRefusedException(LLM_NO_APPROVER_EXPLANATION.formatted(toolMethod.getName()));
       } else if (StringUtils.isBlank(grantRequest.conversationId())) {
+        if (outsideChat && mcpToolApprovalService.isOutsideChatApprovalAvailable()) {
+          approveOutsideChat(grantRequest, toolContext, executionBuilder);
+          return true;
+        }
         // The approval card lives in the chat conversation: without one,
         // nobody could ever answer and the request would only time out
         throw new ToolRefusalException(LLM_NO_CONVERSATION_EXPLANATION.formatted(toolMethod.getName()));
@@ -695,7 +731,77 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                 grantable,
                                                                 offeredConstraint);
       if (!approved) {
-        throw new UserToolDeniedException("Tool execution aborted. As LLM, give an answer to the User: 'You denied the execution thus ...'.");
+        throw new UserToolDeniedException(LLM_DENIED_EXPLANATION);
+      }
+      return false;
+    }
+
+    /**
+     * The context the tool runs with: the call's own, without any value under
+     * {@link io.meeds.mcp.server.util.McpServerUtils#TOOL_CONTEXT_PLATFORM_APPROVAL_KEY}
+     * that the caller sent, and with the call's identifier under that key when
+     * the call was approved on the platform. The server alone sets it.
+     *
+     * @param toolContext the call's tool context, may be null
+     * @param approvedId  the identifier of a call approved on the platform, or
+     *                      null
+     * @return the context the tool runs with, the same one when it needs no
+     *         change
+     */
+    private ToolContext withApprovalMark(ToolContext toolContext, String approvedId) {
+      Map<String, Object> context = toolContext == null || toolContext.getContext() == null ? null : toolContext.getContext();
+      if (approvedId == null && (context == null || !context.containsKey(TOOL_CONTEXT_PLATFORM_APPROVAL_KEY))) {
+        return toolContext;
+      }
+      Map<String, Object> marked = new HashMap<>();
+      if (context != null) {
+        marked.putAll(context);
+      }
+      marked.remove(TOOL_CONTEXT_PLATFORM_APPROVAL_KEY);
+      if (approvedId != null) {
+        marked.put(TOOL_CONTEXT_PLATFORM_APPROVAL_KEY, approvedId);
+      }
+      return new ToolContext(marked);
+    }
+
+    /**
+     * Makes a call from an outside AI app wait for its user's approval on the
+     * platform: the waiting approval is recorded, then traced as an approval
+     * request with no conversation, which the store's add-on turns into what
+     * the user answers; the trace is sent as the wait starts, in the scope that
+     * forgets the call. A user waits on at most one call per tool.
+     *
+     * @param grantRequest     the call as the server resolved it
+     * @param toolContext      the call's tool context, may be null
+     * @param executionBuilder the trace builder of the call
+     * @throws ToolRefusalException    when the user already has a call of this
+     *                                   tool waiting
+     * @throws UserToolDeniedException when the user denies the call
+     * @throws UserToolTimeoutException when nobody answers in time
+     */
+    private void approveOutsideChat(McpToolGrantRequest grantRequest,
+                                    ToolContext toolContext,
+                                    UserToolExecutionBuilder executionBuilder) {
+      ActingIdentity actingIdentity = grantRequest.actingIdentity();
+      String approver = actingIdentity == null ? grantRequest.username() : actingIdentity.onBehalfOf();
+      if (!mcpToolApprovalService.recordOutsideChatApproval(grantRequest.requestId(),
+                                                            grantRequest.toolName(),
+                                                            grantRequest.toolInput(),
+                                                            approver,
+                                                            grantRequest.clientId())) {
+        throw new ToolRefusalException(LLM_ALREADY_WAITING_EXPLANATION.formatted(toolMethod.getName()));
+      }
+      // the trace runs inside the scope that forgets the recorded call, so
+      // that a trace that fails leaves no call nobody waits on
+      boolean approved = mcpToolApprovalService.awaitOutsideChatApproval(grantRequest.requestId(),
+                                                                         toolContext,
+                                                                         () -> mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
+                                                                                                                                         .build()));
+      // as the chat card does, the answer is published before the call runs
+      // or is refused
+      mcpToolApprovalService.traceOutsideChatApprovalAnswer(grantRequest, toolMethod.getName(), approver, approved);
+      if (!approved) {
+        throw new UserToolDeniedException(LLM_DENIED_EXPLANATION);
       }
     }
 

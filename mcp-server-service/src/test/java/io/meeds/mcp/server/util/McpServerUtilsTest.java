@@ -30,8 +30,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_KEY;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -132,6 +135,51 @@ class McpServerUtilsTest {
 
     assertTrue(captureToolInput(toolCallback).contains("\"fields\""));
     assertEquals(ENVELOPE, ((TextContent) result.content().get(0)).text());
+  }
+
+  /**
+   * D-11: the progress token a request carries ({@code _meta.progressToken})
+   * reaches the tool in its context, beside the exchange, so that a call
+   * waiting for its approval outside the chat can send its progress. Mutant:
+   * the token left out of the context.
+   */
+  @Test
+  void passesTheProgressTokenInTheToolContext() {
+    ToolCallback toolCallback = toolCallback(SCHEMA, ENVELOPE);
+    SyncToolSpecification specification = McpServerUtils.toSyncToolSpecification(toolCallback, null);
+    McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+
+    specification.callHandler().apply(exchange, new CallToolRequest(TOOL_NAME, Map.of(), Map.of("progressToken", "p-1")));
+
+    Map<String, Object> context = captureToolContext(toolCallback).getContext();
+    assertEquals("p-1", context.get(McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY));
+    assertSame(exchange, context.get(TOOL_CONTEXT_MCP_EXCHANGE_KEY));
+  }
+
+  /**
+   * D-11: a request with no {@code _meta}, one whose {@code _meta} has no
+   * {@code progressToken}, and one whose {@code progressToken} is JSON
+   * {@code null} (a key mapped to null, as the JSON reader leaves it) each
+   * run, with the exchange and no token in the tool's context. Mutant: the
+   * token put in whatever its value, which the immutable context refuses for
+   * a null.
+   */
+  @Test
+  void runsWithoutAProgressTokenWhenTheRequestCarriesNone() {
+    Map<String, Object> nullToken = new HashMap<>();
+    nullToken.put("progressToken", null);
+    for (Map<String, Object> meta : Arrays.asList(null, Map.<String, Object> of("other", 1), nullToken)) {
+      ToolCallback toolCallback = toolCallback(SCHEMA, ENVELOPE);
+      SyncToolSpecification specification = McpServerUtils.toSyncToolSpecification(toolCallback, null);
+      McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+
+      CallToolResult result = specification.callHandler().apply(exchange, new CallToolRequest(TOOL_NAME, Map.of(), meta));
+
+      assertFalse(result.isError(), String.valueOf(meta));
+      Map<String, Object> context = captureToolContext(toolCallback).getContext();
+      assertFalse(context.containsKey(McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY), String.valueOf(meta));
+      assertSame(exchange, context.get(TOOL_CONTEXT_MCP_EXCHANGE_KEY), String.valueOf(meta));
+    }
   }
 
   /**
@@ -599,6 +647,16 @@ class McpServerUtilsTest {
     ArgumentCaptor<String> toolInput = ArgumentCaptor.forClass(String.class);
     verify(toolCallback).call(toolInput.capture(), any(ToolContext.class));
     return toolInput.getValue();
+  }
+
+  /**
+   * @param toolCallback the tool callback
+   * @return the context the tool was called with
+   */
+  private static ToolContext captureToolContext(ToolCallback toolCallback) {
+    ArgumentCaptor<ToolContext> toolContext = ArgumentCaptor.forClass(ToolContext.class);
+    verify(toolCallback).call(anyString(), toolContext.capture());
+    return toolContext.getValue();
   }
 
   /**
