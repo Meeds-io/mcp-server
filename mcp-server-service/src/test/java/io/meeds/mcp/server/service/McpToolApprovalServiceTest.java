@@ -21,6 +21,10 @@ package io.meeds.mcp.server.service;
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_NAME_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_BY_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSAL_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
@@ -602,6 +606,44 @@ class McpToolApprovalServiceTest {
     assertThat(events.getAllValues()).hasSize(5)
                                      .allSatisfy(event -> assertThat(event.get(AI_AGENT_TOOL_INPUT_PARAM)).contains("[image, 2.0 MB]")
                                                                                                           .hasSizeLessThan(200));
+  }
+
+  /**
+   * Who approved a call, its proposal and its run go out with its trace, for
+   * EVA's Actions taken (EXO-98145); a call without them carries none, and
+   * none reads as the answer to a card.
+   */
+  @Test
+  void theApprovalOfACallGoesOutWithItsTrace() {
+    service.traceToolExecution(UserToolExecution.builder()
+                                                .id(REQUEST_ID)
+                                                .username(USERNAME)
+                                                .toolName("tool")
+                                                .approvedBy("mary")
+                                                .proposalId(42L)
+                                                .runId(9L)
+                                                .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                .startTime(System.currentTimeMillis())
+                                                .build());
+    service.traceToolExecution(UserToolExecution.builder()
+                                                .id("other")
+                                                .username(USERNAME)
+                                                .toolName("tool")
+                                                .approvedBy(" ")
+                                                .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                .startTime(System.currentTimeMillis())
+                                                .build());
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, times(2)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues().get(0)).containsEntry(AI_AGENT_TOOL_APPROVED_BY_PARAM, "mary")
+                                            .containsEntry(AI_AGENT_TOOL_PROPOSAL_ID_PARAM, "42")
+                                            .containsEntry(AI_AGENT_TOOL_RUN_ID_PARAM, "9")
+                                            .doesNotContainKey(AI_AGENT_TOOL_APPROVED_PARAM);
+    assertThat(events.getAllValues().get(1)).doesNotContainKeys(AI_AGENT_TOOL_APPROVED_BY_PARAM,
+                                                                AI_AGENT_TOOL_PROPOSAL_ID_PARAM,
+                                                                AI_AGENT_TOOL_RUN_ID_PARAM);
   }
 
   /**

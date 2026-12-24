@@ -23,6 +23,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACTOR_USER_NAM
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_CHAIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_NAME_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_BY_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_CONVERSATION_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_DURATION_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
@@ -40,6 +41,8 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_NAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ON_BEHALF_OF_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ORIGIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_OUTPUT_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSAL_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
@@ -450,7 +453,9 @@ public class McpToolApprovalService {
    * listeners ({@code ai-agent-tool-execution}). A call run under a standing
    * approval carries the grant id and its owner type; a call whose acting
    * identity is known carries who acted, for whom, through which agents and
-   * on which trigger. The event's source stays the subject of the call.
+   * on which trigger; a call a person approved carries who did, from the start
+   * of its tool on; a call made for a proposal or in an agent run carries its
+   * id on every step. The event's source stays the subject of the call.
    *
    * @param toolExecution the step to publish
    */
@@ -473,6 +478,15 @@ public class McpToolApprovalService {
     }
     if (StringUtils.isNotBlank(toolExecution.getAgentNameId())) {
       parameters.put(AI_AGENT_TOOL_AGENT_NAME_ID_PARAM, toolExecution.getAgentNameId());
+    }
+    if (StringUtils.isNotBlank(toolExecution.getApprovedBy())) {
+      parameters.put(AI_AGENT_TOOL_APPROVED_BY_PARAM, toolExecution.getApprovedBy());
+    }
+    if (toolExecution.getProposalId() != null) {
+      parameters.put(AI_AGENT_TOOL_PROPOSAL_ID_PARAM, String.valueOf(toolExecution.getProposalId()));
+    }
+    if (toolExecution.getRunId() != null) {
+      parameters.put(AI_AGENT_TOOL_RUN_ID_PARAM, String.valueOf(toolExecution.getRunId()));
     }
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());

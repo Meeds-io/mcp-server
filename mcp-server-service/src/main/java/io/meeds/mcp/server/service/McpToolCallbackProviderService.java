@@ -25,6 +25,9 @@ import static io.meeds.mcp.server.util.McpToolUtils.getClientId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentActingIdentity;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentAgentNameId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentConversationId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalApprover;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentRunId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
@@ -347,6 +350,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    .toolName(toolMethod.getName())
                                                                    .startTime(System.currentTimeMillis())
                                                                    .agentNameId(getCurrentAgentNameId())
+                                                                   // told by the trace only: neither
+                                                                   // lets the call run
+                                                                   .proposalId(getCurrentProposalId())
+                                                                   .runId(getCurrentRunId())
                                                                    .toolInput(toolInput);
       try {
         ActingIdentity actingIdentity = resolveActingIdentity(userIdentity.getUserId());
@@ -374,8 +381,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    getClientId(authentication),
                                                                    isCurrentCallRetry(),
                                                                    actingIdentity);
+        // who approved the proposal the call runs, told by the trace only: the
+        // gate below decides without it
+        String approvedBy = getCurrentProposalApprover();
         if (alwaysAsk || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
-          approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
+          String cardApprover = approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
+          approvedBy = cardApprover == null ? approvedBy : cardApprover;
         } else if (isAgentActor(actingIdentity) && mcpServerToolService.isApprovalGatedTool(toolMethod.getName())) {
           // an agent account runs an approval-gated tool only under its own
           // grants, whatever scope the internal client's token holds: a plain
@@ -387,7 +398,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         // user, while the call waited for its approval
         checkAllowed(authentication);
         checkNotNever(userIdentity.getUserId());
+        // set once nothing can refuse the call any more: a call refused before
+        // it runs is never traced as one a person approved
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
+                                                                  .approvedBy(approvedBy)
                                                                   .build());
         // Call the Tool
         Map<String, Object> toolArguments = extractToolArguments(toolInput);
@@ -715,21 +729,23 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * @param grantRequest     the call as the server resolved it
      * @param alwaysAsk        whether the tool is marked "always ask"
      * @param executionBuilder the trace builder of the call
+     * @return the login of the person who approved the call on its card, or
+     *         null when a standing approval lets it run
      * @throws UserToolDeniedException when the user denies the call
      * @throws UserToolKeptException   when the user keeps the card for later
      */
-    private void approveCall(String id,
-                             String turnId,
-                             McpToolGrantRequest grantRequest,
-                             boolean alwaysAsk,
-                             UserToolExecutionBuilder executionBuilder) {
+    private String approveCall(String id,
+                               String turnId,
+                               McpToolGrantRequest grantRequest,
+                               boolean alwaysAsk,
+                               UserToolExecutionBuilder executionBuilder) {
       Map<String, Object> toolArguments = grantArguments(grantRequest.toolInput());
       McpToolGrant grant = alwaysAsk || mcpToolGrantService == null ? null :
                                                                      mcpToolGrantService.findApplicableGrant(grantRequest,
                                                                                                              toolArguments);
       if (grant != null) {
         runUnderGrant(grant, grantRequest, executionBuilder);
-        return;
+        return null;
       }
       ActingIdentity actingIdentity = grantRequest.actingIdentity();
       boolean noApprover = actingIdentity != null && actingIdentity.onBehalfOf() == null;
@@ -749,19 +765,20 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                            null;
       mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
                                                                 .build());
+      String approver = actingIdentity == null ? grantRequest.username() : actingIdentity.onBehalfOf();
       boolean approved = mcpToolApprovalService.requestApproval(id,
                                                                 grantRequest.conversationId(),
                                                                 turnId,
                                                                 toolMethod.getName(),
                                                                 grantRequest.toolInput(),
-                                                                actingIdentity == null ? grantRequest.username() :
-                                                                                       actingIdentity.onBehalfOf(),
+                                                                approver,
                                                                 grantRequest,
                                                                 grantable,
                                                                 offeredConstraint);
       if (!approved) {
         throw new UserToolDeniedException("Tool execution aborted. As LLM, give an answer to the User: 'You denied the execution thus ...'.");
       }
+      return approver;
     }
 
     /**
