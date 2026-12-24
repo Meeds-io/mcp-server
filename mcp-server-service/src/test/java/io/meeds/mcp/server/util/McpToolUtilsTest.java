@@ -253,6 +253,64 @@ class McpToolUtilsTest {
     assertNull(McpToolUtils.getCurrentTurnId());
   }
 
+  /**
+   * The proposal, its approver and the run come from the internal client's
+   * headers only (EXO-98145); an approver without a proposal is ignored.
+   */
+  @Test
+  void approvalHeaders_internalClient_areRead() {// NOSONAR
+    authenticateAsInternalClient();
+    bindRequestWithApproval(" 42 ", " mary ", " 9 ");
+    assertEquals(42L, McpToolUtils.getCurrentProposalId());
+    assertEquals("mary", McpToolUtils.getCurrentProposalApprover());
+    assertEquals(9L, McpToolUtils.getCurrentRunId());
+
+    bindRequestWithApproval(null, "mary", null);
+    assertNull(McpToolUtils.getCurrentProposalId());
+    assertNull(McpToolUtils.getCurrentProposalApprover());
+    assertNull(McpToolUtils.getCurrentRunId());
+  }
+
+  @Test
+  void approvalHeaders_invalid_areIgnored() {// NOSONAR
+    authenticateAsInternalClient();
+    for (String invalid : List.of(" ", "abc", "0", "-3", "99999999999999999999")) {
+      bindRequestWithApproval(invalid, "mary", invalid);
+      assertNull(McpToolUtils.getCurrentProposalId(), invalid);
+      assertNull(McpToolUtils.getCurrentProposalApprover(), invalid);
+      assertNull(McpToolUtils.getCurrentRunId(), invalid);
+    }
+    bindRequestWithApproval("42", " ", "9");
+    assertNull(McpToolUtils.getCurrentProposalApprover());
+  }
+
+  @Test
+  void approvalHeaders_externalClients_areIgnored() {// NOSONAR
+    authenticateAs(USERNAME);
+    bindRequestWithApproval("42", "mary", "9");
+    assertNull(McpToolUtils.getCurrentProposalId());
+    assertNull(McpToolUtils.getCurrentProposalApprover());
+    assertNull(McpToolUtils.getCurrentRunId());
+
+    authenticateAsBearer(USERNAME, "an-external-app");
+    assertNull(McpToolUtils.getCurrentProposalId());
+    assertNull(McpToolUtils.getCurrentProposalApprover());
+    assertNull(McpToolUtils.getCurrentRunId());
+  }
+
+  private static void bindRequestWithApproval(String proposalId, String approvedBy, String runId) {
+    MockHttpServletRequest request = bindRequestWithTurnId(null);
+    if (proposalId != null) {
+      request.addHeader(McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PARAM, proposalId);
+    }
+    if (approvedBy != null) {
+      request.addHeader(McpToolUtils.TOOL_CONTEXT_APPROVED_BY_PARAM, approvedBy);
+    }
+    if (runId != null) {
+      request.addHeader(McpToolUtils.TOOL_CONTEXT_RUN_ID_PARAM, runId);
+    }
+  }
+
   private static MockHttpServletRequest bindRequestWithTurnId(String turnId) {
     MockHttpServletRequest request = new MockHttpServletRequest();
     request.addHeader(McpToolUtils.TOOL_CONTEXT_ID_PARAM, McpToolUtils.TOOL_CONTEXT_ID);
