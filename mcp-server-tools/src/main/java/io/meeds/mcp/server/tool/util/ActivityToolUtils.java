@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.tool.util;
 
 import static io.meeds.mcp.server.util.McpToolUtils.formatDate;
+import static io.meeds.mcp.server.util.McpToolUtils.userLinksToMentions;
 
 import java.util.Locale;
 import java.util.Map;
@@ -168,7 +169,7 @@ public class ActivityToolUtils {
 
     return new ActivityModel(parseActivityId(activityId),
                              sharedActivityId,
-                             activityBody,
+                             userLinksToMentions(activityBody),
                              activityUrl,
                              activity.isPinned() ? formatDate(StorageUtils.parseRFC3339Date(activity.getPinDate())) : null,
                              formatDate(activity.getUpdated()),
@@ -288,7 +289,7 @@ public class ActivityToolUtils {
                                     parseActivityId(commentActivity.getParentId()),
                                     StringUtils.isBlank(commentActivity.getParentCommentId()) ? null :
                                                                                               parseActivityId(commentActivity.getParentCommentId()),
-                                    commentActivity.getTitle(),
+                                    userLinksToMentions(commentActivity.getTitle()),
                                     activityCommentUrl,
                                     formatDate(commentActivity.getUpdated()),
                                     formatDate(commentActivity.getPostedTime()),
