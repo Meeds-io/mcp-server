@@ -171,7 +171,7 @@ public class McpToolUtils {
    * model that escapes its arguments twice does.
    */
   private static final Pattern      ATTRIBUTE                                     =
-                                              Pattern.compile("([\\w:-]++)\\s*+=\\s*+\\\\*+(?:\"([^\"]*+)\"|'([^']*+)'|([^\\s\"'>]++))");
+                                              Pattern.compile("(?<![\\w:-])([\\w:-]++)\\s*+=\\s*+\\\\*+(?:\"([^\"]*+)\"|'([^']*+)'|([^\\s\"'>]++))");
 
   /** The address of a user's profile, its query or fragment left out of the username. */
   private static final Pattern      PROFILE_PATH                                  =

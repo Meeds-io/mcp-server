@@ -850,6 +850,8 @@ class McpToolUtilsTest {
       String text = "<p>user-suggester</p>\\n" + part.repeat(100_000 / part.length());
       assertTimeoutPreemptively(Duration.ofSeconds(5), () -> McpToolUtils.contentToHtml(text), part);
     }
+    String longName = "<a " + "a".repeat(100_000) + ">";
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> McpToolUtils.contentToHtml(longName), "a long attribute name");
   }
 
   @Test
