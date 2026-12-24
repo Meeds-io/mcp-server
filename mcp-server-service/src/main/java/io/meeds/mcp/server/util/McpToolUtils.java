@@ -145,12 +145,12 @@ public class McpToolUtils {
 
   /** A code fence of Markdown, or the opening tag of code (group 1) or of a link (its attributes are group 2). */
   private static final Pattern      CODE_OR_LINK                                  =
-                                                 Pattern.compile("^ {0,3}```|<(pre|code)\\b[^<>]*+>|<a\\b" + TAG_ATTRIBUTES,
+                                                 Pattern.compile("(?:^ {0,3}```)|<(pre|code)\\b[^<>]*+>|<a\\b" + TAG_ATTRIBUTES,
                                                                  Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
 
   /** A code fence of Markdown, the opening tag of code (group 1), or a tag of another HTML block. */
   private static final Pattern      CODE_OR_BLOCK                                 =
-                                                  Pattern.compile("^ {0,3}```|<(pre|code)\\b[^<>]*+>|"
+                                                  Pattern.compile("(?:^ {0,3}```)|<(pre|code)\\b[^<>]*+>|"
                                                       + "</?(?:p|div|ul|ol|li|h[1-6]|hr|br|blockquote|table|thead|tbody|tfoot|tr|td|th)\\b[^<>]*+>",
                                                                   Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
 
