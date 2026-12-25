@@ -33,6 +33,9 @@
   <artifactId>mcp-server-webapp</artifactId>
   <packaging>war</packaging>
   <name>Meeds:: MCP Server - Webapp</name>
+  <properties>
+    <exo.test.coverage.ratio>0.35</exo.test.coverage.ratio>
+  </properties>
   <dependencies>
     <!-- Project dependencies -->
     <dependency>
@@ -93,6 +96,28 @@
         <exclusion>
           <groupId>*</groupId>
           <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <!-- Test scope -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-engine</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>com.vaadin.external.google</groupId>
+          <artifactId>android-json</artifactId>
         </exclusion>
       </exclusions>
     </dependency>

@@ -46,8 +46,10 @@ import io.meeds.mcp.server.service.McpInternalOAuthClientService;
 import io.meeds.oauth2.server.service.OAuthClientService;
 
 import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 
 @Component
+@Slf4j
 public class McpServerInternalOAuthClientInitializer {
 
   @Autowired
@@ -62,10 +64,38 @@ public class McpServerInternalOAuthClientInitializer {
   @Autowired
   private PasswordEncoder                passwordEncoder;
 
+  /**
+   * Saves the internal clients with the secret that every node of the
+   * installation reads. Without that secret the clients aren't saved: a failure
+   * here would stop the start of the applications that follow, and only the MCP
+   * features need it.
+   */
   @PostConstruct
   public void init() {
-    saveClient(oAuthClientProperties.getInternalClient());
-    saveClient(oAuthClientProperties.getIntrospectionClient());
+    try {
+      aiOAuthService.getClientSecret();
+    } catch (RuntimeException e) {
+      log.error("The OAuth clients of the MCP server aren't saved: the secret of its internal client isn't available. MCP calls fail on this server while it can't be read. Once the cause is fixed, restart it",
+                e);
+      return;
+    }
+    saveClientOrTryAgain(oAuthClientProperties.getInternalClient());
+    saveClientOrTryAgain(oAuthClientProperties.getIntrospectionClient());
+  }
+
+  /**
+   * Saves a client, and tries once more when that fails. On the first start of
+   * several nodes, another node can insert the client between this node's lookup
+   * of it and its own insert, which the database then refuses: the second try
+   * finds the inserted client and updates it.
+   */
+  private void saveClientOrTryAgain(Client client) {
+    try {
+      saveClient(client);
+    } catch (RuntimeException e) {
+      log.warn("The OAuth client {} couldn't be saved, trying once more", client.getRegistration().getClientId(), e);
+      saveClient(client);
+    }
   }
 
   @ContainerTransactional
