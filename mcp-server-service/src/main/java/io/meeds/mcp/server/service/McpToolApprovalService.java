@@ -54,6 +54,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.toAgentChainJson;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -63,6 +64,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.cometd.bayeux.MarkedReference;
+import org.cometd.bayeux.Promise;
 import org.cometd.bayeux.server.ServerChannel;
 import org.cometd.bayeux.server.ServerMessage.Mutable;
 import org.cometd.bayeux.server.ServerSession;
@@ -81,10 +83,12 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.StoppedAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
+import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.social.util.JsonUtils;
 
@@ -124,6 +128,19 @@ public class McpToolApprovalService {
   public static final String                   KEPT_RESULT    =
                                                           "Tool execution kept for later. As LLM, tell the user in one short sentence that the action was not done and waits in Alerts to be approved later.";
 
+  /**
+   * The answer of a call whose own answer was stopped (EXO-98324). Its first
+   * words stay as they are: ai tells the ends of a card by them.
+   */
+  public static final String                   STOPPED_RESULT =
+                                                              "Tool execution stopped. The answer it was made for was stopped: the action was not done.";
+
+  /**
+   * How many stopped answers are remembered for one user; beyond, the user's
+   * oldest one is forgotten.
+   */
+  static final int                             MAX_STOPPED_ANSWERS_PER_USER = 100;
+
   @Autowired
   private ContinuationService                  continuationService;
 
@@ -152,6 +169,12 @@ public class McpToolApprovalService {
 
   private Map<String, UserToolApprovalRequest> userRequests   = new ConcurrentHashMap<>();
 
+  /**
+   * When each answer was stopped, by user, the oldest first: a call that comes
+   * after the stop is refused. Forgotten once a card would have timed out.
+   */
+  private Map<String, Map<StoppedAnswer, Long>> stoppedAnswers = new ConcurrentHashMap<>();
+
   private ScheduledExecutorService             executorService;
 
   /**
@@ -178,6 +201,7 @@ public class McpToolApprovalService {
           approvalRequest.notifyAll();
         }
       }
+      forgetExpiredStops();
     }, timeout, timeoutCheckInterval, TimeUnit.MILLISECONDS);
   }
 
@@ -214,8 +238,9 @@ public class McpToolApprovalService {
    * Asks the user to approve a call on a card, offering "Always allow" when
    * the call is grantable, and waits for the answer. It also publishes the
    * chat turn that started the call with the card. The turn
-   * id is client-controlled: it is only echoed back to the requesting user's
-   * channel as an opaque correlation value and never decides a grant, an
+   * id is client-controlled: it is echoed back to the requesting user's
+   * channel as an opaque correlation value, and lets that same user's stopped
+   * answer end the card ({@link #stopCards}). It never decides a grant, an
    * approval or an identity.
    *
    * @param id                the call identifier
@@ -232,6 +257,8 @@ public class McpToolApprovalService {
    * @param offeredConstraint the argument limit the card may offer, or null
    * @return true when the user approved, once or always
    * @throws UserToolKeptException when the user kept the card for later
+   * @throws UserToolStoppedException when the answer the call was made for was
+   *           stopped, before the card or while it waited
    */
   public boolean requestApproval(String id, // NOSONAR
                                  String conversationId,
@@ -246,16 +273,21 @@ public class McpToolApprovalService {
     approvalRequest.setGrantRequest(grantRequest);
     approvalRequest.setGrantable(grantable && grantRequest != null);
     approvalRequest.setOfferedConstraint(approvalRequest.isGrantable() ? offeredConstraint : null);
+    approvalRequest.setAnswer(StoppedAnswer.of(username, conversationId, turnId));
     UserToolApprovalAnswer approvalAnswer = new UserToolApprovalAnswer(username);
     // Registered before the card is sent, so that an answer can't arrive for
     // a request the server doesn't know yet
     userRequests.put(id, approvalRequest);
     userAnswers.put(id, approvalAnswer);
     try {
+      // checked once registered: a stop is remembered before it looks for the
+      // cards to end, so it is seen here or it finds this card
+      checkNotStopped(username, conversationId, turnId);
       sendApprovalRequest(id, conversationId, turnId, toolName, toolInput, username, approvalRequest);
       // the scheduled checker wakes every waiter periodically to test the timeout
       synchronized (approvalRequest) {
-        while (!approvalAnswer.isAnswered() && (approvalAnswer.isClaimed() || !approvalRequest.isTimedOut(timeout))) {
+        while (!approvalAnswer.isAnswered() && !approvalRequest.isStopped()
+               && (approvalAnswer.isClaimed() || !approvalRequest.isTimedOut(timeout))) {
           approvalRequest.wait();
         }
       }
@@ -265,8 +297,12 @@ public class McpToolApprovalService {
       userRequests.remove(id);
       userAnswers.remove(id);
     }
-    if (approvalAnswer.isAnswered() && approvalAnswer.isKept()) {
-      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, toolName, toolInput, username, grantRequest);
+    if (isStoppedUnanswered(approvalRequest, approvalAnswer)) {
+      // before the keep of a user who is away: a stopped answer keeps nothing
+      sendApprovalEnd(UserToolRequestType.APPROVAL_STOPPED, id, conversationId, turnId, toolName, toolInput, username, grantRequest);
+      throw new UserToolStoppedException(STOPPED_RESULT);
+    } else if (approvalAnswer.isAnswered() && approvalAnswer.isKept()) {
+      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, null, toolName, toolInput, username, grantRequest);
       throw new UserToolKeptException(KEPT_RESULT);
     } else if (approvalAnswer.isAnswered()) {
       sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
@@ -274,11 +310,132 @@ public class McpToolApprovalService {
     } else if (approvalRequest.isKeepOnTimeout()) {
       // its user is away: the card waits in the user's alerts, as kept
       // (EXO-97384)
-      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, toolName, toolInput, username, grantRequest);
+      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, null, toolName, toolInput, username, grantRequest);
       throw new UserToolKeptException(KEPT_RESULT);
     } else { // Timed out
-      sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, toolName, toolInput, username, grantRequest);
+      sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, null, toolName, toolInput, username, grantRequest);
       throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
+    }
+  }
+
+  /**
+   * Ends the cards of an answer that was stopped, by the user or by the server
+   * (EXO-98324), and remembers the stop so that a call of that answer that
+   * needs an approval and comes later is refused, for as long as a card waits
+   * and within the user's {@value #MAX_STOPPED_ANSWERS_PER_USER} latest stops.
+   * The cards of this server node only are ended. Nothing of another user, conversation or answer is
+   * touched: with a turn id, only the calls of that turn are stopped, whatever
+   * their conversation; without one, only the calls of the conversation that
+   * have no turn, so a conversation is given alone only when it holds that one
+   * answer, as an asked agent's does. A card already answered keeps its answer,
+   * and an "Always allow" its standing approval, but the call is checked again
+   * before its tool starts ({@link #checkNotStopped}).
+   *
+   * @param username       the user the answer is for
+   * @param conversationId the conversation of the answer
+   * @param turnId         the chat turn of the answer, may be null
+   * @return how many waiting cards were ended
+   */
+  public int stopCards(String username, String conversationId, String turnId) {
+    StoppedAnswer answer = StoppedAnswer.of(username, conversationId, turnId);
+    if (answer == null) {
+      return 0;
+    }
+    rememberStopped(answer);
+    int ended = 0;
+    for (Map.Entry<String, UserToolApprovalRequest> entry : userRequests.entrySet()) {
+      UserToolApprovalRequest approvalRequest = entry.getValue();
+      UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
+      if (approvalAnswer != null && answer.equals(approvalRequest.getAnswer())) {
+        synchronized (approvalRequest) {
+          if (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed() && !approvalRequest.isStopped()) {
+            approvalRequest.setStopped(true);
+            approvalRequest.notifyAll();
+            ended++;
+          }
+        }
+      }
+    }
+    return ended;
+  }
+
+  /**
+   * Refuses a call whose answer was stopped (EXO-98324).
+   *
+   * @param username       the user the answer is for
+   * @param conversationId the conversation of the call
+   * @param turnId         the chat turn of the call, may be null
+   * @throws UserToolStoppedException when that answer was stopped
+   */
+  public void checkNotStopped(String username, String conversationId, String turnId) {
+    StoppedAnswer answer = StoppedAnswer.of(username, conversationId, turnId);
+    Map<StoppedAnswer, Long> userStops = answer == null ? null : stoppedAnswers.get(answer.username());
+    if (userStops == null) {
+      return;
+    }
+    synchronized (userStops) {
+      Long stoppedAt = userStops.get(answer);
+      if (stoppedAt == null || System.currentTimeMillis() - stoppedAt > timeout) {
+        return;
+      }
+    }
+    throw new UserToolStoppedException(STOPPED_RESULT);
+  }
+
+  /**
+   * Remembers a stopped answer for as long as a card waits, once the expired
+   * ones are dropped. Each user has their own bound, so that one user's stops
+   * never make another's forgotten.
+   *
+   * @param answer the stopped answer
+   */
+  private void rememberStopped(StoppedAnswer answer) {
+    long now = System.currentTimeMillis();
+    stoppedAnswers.compute(answer.username(), (username, known) -> {
+      Map<StoppedAnswer, Long> userStops = known == null ? new LinkedHashMap<>() : known;
+      synchronized (userStops) {
+        userStops.values().removeIf(stoppedAt -> now - stoppedAt > timeout);
+        // put again at the end, as the newest
+        userStops.remove(answer);
+        if (userStops.size() >= MAX_STOPPED_ANSWERS_PER_USER) {
+          userStops.remove(userStops.keySet().iterator().next());
+        }
+        userStops.put(answer, now);
+      }
+      return userStops;
+    });
+  }
+
+  /**
+   * Frees the stops no call can meet any more, whether or not their user comes
+   * back. Never throws: it runs in the check that wakes every waiting card,
+   * which an exception would end.
+   */
+  void forgetExpiredStops() {
+    try {
+      long now = System.currentTimeMillis();
+      for (String username : stoppedAnswers.keySet()) {
+        stoppedAnswers.computeIfPresent(username, (key, userStops) -> {
+          synchronized (userStops) {
+            userStops.values().removeIf(stoppedAt -> now - stoppedAt > timeout);
+            return userStops.isEmpty() ? null : userStops;
+          }
+        });
+      }
+    } catch (RuntimeException e) {
+      log.warn("The expired stops of answers couldn't be freed", e);
+    }
+  }
+
+  /**
+   * @param approvalRequest the card
+   * @param approvalAnswer  its answer
+   * @return true when the card ended because its answer was stopped, not by an
+   *         answer of the user
+   */
+  private static boolean isStoppedUnanswered(UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
+    synchronized (approvalRequest) {
+      return approvalRequest.isStopped() && !approvalAnswer.isAnswered();
     }
   }
 
@@ -306,6 +463,7 @@ public class McpToolApprovalService {
       UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
       if (published != null && username.equals(approvalRequest.getUsername())
           && conversationId.equals(approvalRequest.getConversationId())
+          && !approvalRequest.isStopped()
           && (approvalAnswer == null || (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed()))) {
         Map<String, String> parameters = new HashMap<>(published);
         parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
@@ -359,7 +517,8 @@ public class McpToolApprovalService {
    * copy changes nothing and never creates a second grant. An "Always allow"
    * answer approves the call and, when the card was grantable and the choice
    * valid, creates the standing approval from the pending call; otherwise it
-   * approves the call once, creates nothing, and is logged. The grant is
+   * approves the call once, creates nothing, and is logged. An answer to a card
+   * whose own answer was stopped changes nothing either. The grant is
    * created outside the card's lock: its store may be slow, and the lock is the
    * one the timeout checker takes to wake every pending card.
    *
@@ -421,7 +580,7 @@ public class McpToolApprovalService {
       throw new IllegalAccessException("User '%s' isn't subscribed with a valid WebSocket token.".formatted(approvalAnswer.getUsername()));
     }
     synchronized (approvalRequest) {
-      if (approvalAnswer.isAnswered() || approvalAnswer.isClaimed()) {
+      if (approvalAnswer.isAnswered() || approvalAnswer.isClaimed() || approvalRequest.isStopped()) {
         return;
       } else if (!always) {
         approvalAnswer.setAnswered(true);
@@ -488,6 +647,7 @@ public class McpToolApprovalService {
     if (toolExecution.getRunId() != null) {
       parameters.put(AI_AGENT_TOOL_RUN_ID_PARAM, String.valueOf(toolExecution.getRunId()));
     }
+    putTurnId(parameters, toolExecution.getTurnId());
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());
       parameters.put(AI_AGENT_TOOL_ACTOR_KIND_PARAM, StringUtils.defaultString(toolExecution.getActorKind()));
@@ -576,10 +736,7 @@ public class McpToolApprovalService {
     Map<String, String> parameters = new HashMap<>();
     parameters.put(AI_AGENT_TOOL_ID_PARAM, id);
     parameters.put(AI_AGENT_TOOL_CONVERSATION_ID_PARAM, StringUtils.defaultIfBlank(conversationId, ""));
-    String boundedTurnId = normalizeTurnId(turnId);
-    if (boundedTurnId != null) {
-      parameters.put(AI_AGENT_TOOL_TURN_ID_PARAM, boundedTurnId);
-    }
+    putTurnId(parameters, turnId);
     parameters.put(AI_AGENT_TOOL_TYPE_PARAM, UserToolRequestType.APPROVAL_REQUEST.name());
     parameters.put(AI_AGENT_TOOL_NAME_PARAM, StringUtils.defaultIfBlank(toolName, ""));
     parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
@@ -648,13 +805,16 @@ public class McpToolApprovalService {
   }
 
   /**
-   * Publishes that a card ended with no run: it timed out, or the user kept
-   * it for later.
+   * Publishes that a card ended with no run: it timed out, the user kept it
+   * for later, or its answer was stopped.
    *
-   * @param type           {@link UserToolRequestType#APPROVAL_TIMEOUT} or
-   *                         {@link UserToolRequestType#APPROVAL_KEPT}
+   * @param type           {@link UserToolRequestType#APPROVAL_TIMEOUT},
+   *                         {@link UserToolRequestType#APPROVAL_KEPT} or
+   *                         {@link UserToolRequestType#APPROVAL_STOPPED}
    * @param id             the call identifier
    * @param conversationId the chat conversation
+   * @param turnId         the chat turn, published with a stopped answer only,
+   *                         null otherwise
    * @param toolName       the tool name shown
    * @param toolInput      the call input shown
    * @param username       the user asked
@@ -663,6 +823,7 @@ public class McpToolApprovalService {
   private void sendApprovalEnd(UserToolRequestType type, // NOSONAR the card's parts, each one its own
                                String id,
                                String conversationId,
+                               String turnId,
                                String toolName,
                                String toolInput,
                                String username,
@@ -679,11 +840,26 @@ public class McpToolApprovalService {
                                                           String.valueOf(redactBase64ForPublication(toolInput)),
                                                           AI_AGENT_TOOL_USERNAME_PARAM,
                                                           StringUtils.defaultIfBlank(username, "")));
+    putTurnId(parameters, turnId);
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
                                     JsonUtils.toJsonString(parameters));
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+  }
+
+  /**
+   * Adds the chat turn to a step's payload, when it is known and within the
+   * length bound.
+   *
+   * @param parameters the payload
+   * @param turnId     the chat turn, may be null
+   */
+  private static void putTurnId(Map<String, String> parameters, String turnId) {
+    String boundedTurnId = normalizeTurnId(turnId);
+    if (boundedTurnId != null) {
+      parameters.put(AI_AGENT_TOOL_TURN_ID_PARAM, boundedTurnId);
+    }
   }
 
   /**
@@ -709,12 +885,37 @@ public class McpToolApprovalService {
   }
 
   /**
+   * Tells the page that answered a card the server doesn't wait on any more, so
+   * that it stops sending its answer (EXO-98324): a card resends its answer
+   * until it is told of an end. Only that page is told, only the id it sent,
+   * whether or not a card ever had it. An answer relayed by another server node
+   * is not told, since that node's session is no page.
+   *
+   * @param page the CometD session that sent the answer
+   * @param id   the id it answered
+   */
+  private void tellNotWaiting(ServerSession page, String id) {
+    if (continuationBayeux.isRelayed(page)) {
+      return;
+    }
+    log.debug("An answer came for approval request '{}', which doesn't wait any more", id);
+    page.deliver(null,
+                 COMETD_CHANNEL,
+                 JsonUtils.toJsonString(Map.of(AI_AGENT_TOOL_ID_PARAM,
+                                               id,
+                                               AI_AGENT_TOOL_TYPE_PARAM,
+                                               UserToolRequestType.APPROVAL_NOT_WAITING.name())),
+                 Promise.noop());
+  }
+
+  /**
    * Reads card answers published by the chat on {@link #COMETD_CHANNEL}.
    */
   public class WebSocketServerListener implements ServerChannel.MessageListener {
 
     /**
      * Parses an answer message and records it; any other message is ignored.
+     * The sender of an answer to a card that doesn't wait any more is told so.
      *
      * @param from    the sending CometD session
      * @param channel the channel
@@ -737,7 +938,9 @@ public class McpToolApprovalService {
         return false;
       }
       String id = answerParts[1];
-      if (KEEP_ANSWER.equals(answerParts[2])) {
+      if (!userRequests.containsKey(id)) {
+        tellNotWaiting(from, id);
+      } else if (KEEP_ANSWER.equals(answerParts[2])) {
         receiveKeepAnswer(id, from.getId());
       } else if (ALWAYS_ANSWER.equals(answerParts[2])) {
         McpToolGrantChoice choice = answerParts.length == 6 ? grantService.parseChoice(answerParts[3],

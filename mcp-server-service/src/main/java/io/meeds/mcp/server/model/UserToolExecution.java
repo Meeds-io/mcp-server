@@ -98,6 +98,12 @@ public class UserToolExecution {
   /** The agent run the call was made in, or null. */
   private Long                runId;
 
+  /**
+   * The chat turn of a call whose answer was stopped (EXO-98324), by which a
+   * page tells a late step from the current answer's; null on any other step.
+   */
+  private String              turnId;
+
   // Workaround javadoc error not reading lombok classes
   public static class UserToolExecutionBuilder { // NOSONAR
   }
