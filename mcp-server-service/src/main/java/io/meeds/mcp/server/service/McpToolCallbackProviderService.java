@@ -258,9 +258,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    .startTime(System.currentTimeMillis())
                                                                    .toolInput(toolInput);
       try {
-        if (!mcpServerToolService.isAllowedTool(toolMethod.getName(), authentication)) {
-          throw new IllegalAccessException("Tool '%s' execution isn't allowed switch selected scopes".formatted(toolMethod.getName()));
-        } else if (mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
+        checkAllowed(authentication);
+        if (mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
           mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
                                                                     .build());
           boolean approved = mcpToolApprovalService.requestApproval(id,
@@ -272,6 +271,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
             throw new UserToolDeniedException("Tool execution aborted. As LLM, give an answer to the User: 'You denied the execution thus ...'.");
           }
         }
+        // The tool may have been switched off while the call waited for its
+        // approval
+        checkAllowed(authentication);
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
                                                                   .build());
         // Call the Tool
@@ -321,6 +323,14 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         }
       } finally {
         ConversationState.setCurrent(null);
+      }
+    }
+
+    private void checkAllowed(Authentication authentication) throws IllegalAccessException {
+      if (!mcpServerToolService.isAllowedTool(toolMethod.getName(), authentication)) {
+        throw new IllegalAccessException((mcpServerToolService.isToolDisabled(toolMethod.getName()) ?
+                                                                                                    "Tool '%s' execution isn't allowed: the tool is switched off" :
+                                                                                                    "Tool '%s' execution isn't allowed switch selected scopes").formatted(toolMethod.getName()));
       }
     }
 

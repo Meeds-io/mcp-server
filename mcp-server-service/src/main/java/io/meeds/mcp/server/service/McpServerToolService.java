@@ -29,8 +29,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -84,6 +87,16 @@ public class McpServerToolService {
 
   private static final String               MCP_SERVER_FEATURE            = "mcp.server";
 
+  /**
+   * Scope of the per-tool "disabled" flags, kept apart from the tool
+   * definition blob: the blob is memoised per node, while these flags are read
+   * from the setting store on every call, so that a switch-off holds on every
+   * node at once. Keyed on the blob's own key, so that a new key starts with no
+   * flag; only a forced reimport removes them with the blob.
+   */
+  private static final Scope                DISABLED_SCOPE                = Scope.APPLICATION.id("AI_AGENT_TOOL_DISABLED_"
+                                                                                                 + TOOLS_KEY);
+
   @Autowired
   private PortalContainer                   container;
 
@@ -105,7 +118,7 @@ public class McpServerToolService {
 
   private Boolean                           mcpEnabled;
 
-  private List<ToolListener>                toolListeners                 = new ArrayList<>();
+  private List<ToolListener>                toolListeners                 = new CopyOnWriteArrayList<>();
 
   @Setter
   private Map<String, SimpleToolDefinition> toolDefinitions;
@@ -127,6 +140,100 @@ public class McpServerToolService {
                             .anyMatch(a -> WRITE_APPROVE_SCOPE_AUTHORITY.equals(a.getAuthority()));
   }
 
+  /**
+   * Tells whether an administrator switched a tool off. The flag is read from
+   * the setting store on every call, past the node's memoised definitions, so
+   * a switch-off or a switch-on made on another node holds here at once; a
+   * tool with no stored flag takes the value of its definition. A flag that
+   * can't be read counts as switched off.
+   *
+   * @param toolDefinition the tool definition
+   * @return true when the tool is switched off, or when its flag can't be read
+   */
+  public boolean isToolDisabled(SimpleToolDefinition toolDefinition) {
+    if (toolDefinition == null) {
+      return false;
+    }
+    if (StringUtils.isBlank(toolDefinition.getName())) {
+      return toolDefinition.isDisabled();
+    }
+    try {
+      SettingValue<?> flag = readDisabledFlags().get(toolDefinition.getName());
+      if (flag != null && flag.getValue() != null) {
+        return Boolean.parseBoolean(flag.getValue().toString());
+      }
+      return toolDefinition.isDisabled();
+    } catch (RuntimeException e) {
+      log.warn("The 'disabled' flag of tool '{}' couldn't be read ({}): the tool is treated as switched off",
+               toolDefinition.getName(),
+               e.getMessage());
+      log.debug("Disabled flag read failure", e);
+      return true;
+    }
+  }
+
+  /**
+   * The names of every tool switched off, with the same rule as
+   * {@link #isToolDisabled(SimpleToolDefinition)} and one read of the flags.
+   *
+   * @return the switched-off tool names, every known tool when the flags
+   *         can't be read
+   */
+  @SuppressWarnings("rawtypes")
+  public Set<String> getDisabledToolNames() {
+    Map<String, SettingValue> flags;
+    try {
+      flags = readDisabledFlags();
+    } catch (RuntimeException e) {
+      log.warn("The 'disabled' flags couldn't be read ({}): every tool is treated as switched off", e.getMessage());
+      return new HashSet<>(getToolDefinitions().keySet());
+    }
+    return getDisabledToolNames(flags);
+  }
+
+  /**
+   * The names of every tool switched off, as {@link #getDisabledToolNames()}
+   * reads them, for a caller that must not take a failed read for a switch-off,
+   * such as an administration listing whose answer is sent back on a save.
+   *
+   * @return the switched-off tool names
+   * @throws IllegalStateException when the flags can't be read
+   */
+  @SuppressWarnings("rawtypes")
+  public Set<String> readDisabledToolNames() {
+    Map<String, SettingValue> flags;
+    try {
+      flags = readDisabledFlags();
+    } catch (RuntimeException e) {
+      throw new IllegalStateException("The 'disabled' flags of the tools couldn't be read", e);
+    }
+    return getDisabledToolNames(flags);
+  }
+
+  @SuppressWarnings("rawtypes")
+  private Set<String> getDisabledToolNames(Map<String, SettingValue> flags) {
+    return getToolDefinitions().values().stream().filter(d -> {
+      SettingValue flag = flags.get(d.getName());
+      return flag != null && flag.getValue() != null ? Boolean.parseBoolean(flag.getValue().toString()) : d.isDisabled();
+    }).map(SimpleToolDefinition::getName).collect(Collectors.toSet());
+  }
+
+  /**
+   * Same check as {@link #isToolDisabled(SimpleToolDefinition)}, for a caller
+   * holding only a name: an MCP tool name or the Java method name behind it,
+   * tried in that order.
+   *
+   * @param toolOrMethodName the MCP tool name or its Java method name
+   * @return true when the tool is known and switched off, false otherwise
+   */
+  public boolean isToolDisabled(String toolOrMethodName) {
+    SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(toolOrMethodName);
+    if (toolDefinition == null) {
+      toolDefinition = getToolDefinition(toolOrMethodName);
+    }
+    return isToolDisabled(toolDefinition);
+  }
+
   public boolean isAllowedTool(String toolOrMethodName, Authentication authentication) { // NOSONAR
     SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(toolOrMethodName);
     if (toolDefinition == null) {
@@ -140,7 +247,38 @@ public class McpServerToolService {
     }
   }
 
+  /**
+   * Tells whether the authenticated caller may use one given tool. A tool an
+   * administrator switched off is refused to every caller, the internal client
+   * included.
+   *
+   * @param toolDefinition the tool being listed or called
+   * @param authentication the current OAuth authentication
+   * @return true when the caller may use the tool
+   */
   public boolean isAllowedTool(SimpleToolDefinition toolDefinition, Authentication authentication) {
+    return toolDefinition != null && !isToolDisabled(toolDefinition) && isScopeAllowedTool(toolDefinition, authentication);
+  }
+
+  /**
+   * The scope half of {@link #isAllowedTool(SimpleToolDefinition, Authentication)}:
+   * everything but the switched-off flag, so that a listing can memoise it
+   * without freezing a flag another node may change.
+   *
+   * @param toolOrMethodName the MCP tool name or its Java method name
+   * @param authentication   the current OAuth authentication
+   * @return true when the caller's scopes allow the tool, false when the tool
+   *         is unknown
+   */
+  boolean isScopeAllowedTool(String toolOrMethodName, Authentication authentication) {
+    SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(toolOrMethodName);
+    if (toolDefinition == null) {
+      toolDefinition = getToolDefinition(toolOrMethodName);
+    }
+    return toolDefinition != null && isScopeAllowedTool(toolDefinition, authentication);
+  }
+
+  private boolean isScopeAllowedTool(SimpleToolDefinition toolDefinition, Authentication authentication) {
     // Verify that the call is internal call, else return Not Allowed
     if (!isMcpServerEnabled() && !oAuthService.getClientRegistrationId().equals(authentication.getName())) {
       return false;
@@ -182,6 +320,7 @@ public class McpServerToolService {
     existingToolDefinition.setInputSchema(inputSchema);
     existingToolDefinition.setRequireApproval(requireApproval);
     existingToolDefinition.setDisabled(disabled);
+    settingService.set(AI_AGENT_CONTEXT, DISABLED_SCOPE, toolName, SettingValue.create(Boolean.toString(disabled)));
     this.saveToolsContent(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(new ArrayList<>(toolDefinitions.values()))));
     toolListeners.forEach(l -> l.handleToolUpdate(toolName));
     listenerService.broadcast(EVENT_TOOL_UPDATED, toolName, existingToolDefinition);
@@ -190,6 +329,17 @@ public class McpServerToolService {
 
   public void addToolUpdateListener(ToolListener listener) {
     toolListeners.add(listener);
+  }
+
+  /**
+   * Registers a listener that is notified before every other one, whatever
+   * the order of registration: a cache that must be dropped before any
+   * listener tells a client to read again.
+   *
+   * @param listener the listener to add
+   */
+  public void addToolUpdateListenerFirst(ToolListener listener) {
+    toolListeners.add(0, listener);
   }
 
   public boolean isMcpServerEnabled() {
@@ -209,6 +359,25 @@ public class McpServerToolService {
     mcpEnabled = null;
   }
 
+  /**
+   * Reads every "disabled" flag from the database, past the setting cache.
+   *
+   * @return the flags by tool name, empty when none is set
+   * @throws IllegalStateException when the store answers nothing at all, which
+   *                                 it never does: the guard is defensive
+   */
+  @SuppressWarnings("rawtypes")
+  private Map<String, SettingValue> readDisabledFlags() {
+    Map<String, SettingValue> flags = settingService.getSettingsByContextAndScope(AI_AGENT_CONTEXT.getName(),
+                                                                                  AI_AGENT_CONTEXT.getId(),
+                                                                                  DISABLED_SCOPE.getName(),
+                                                                                  DISABLED_SCOPE.getId());
+    if (flags == null) {
+      throw new IllegalStateException("No answer from the setting store");
+    }
+    return flags;
+  }
+
   @SneakyThrows
   private void retrieveToolDefinitions() {
     String toolsContent = getToolsContent();
@@ -221,6 +390,9 @@ public class McpServerToolService {
     } else {
       savedDefinitions = Collections.emptyList();
       settingService.remove(AI_AGENT_CONTEXT, TOOLS_SCOPE);
+      if (forceReimport) {
+        settingService.remove(AI_AGENT_CONTEXT, DISABLED_SCOPE);
+      }
       forceReimport = false;
     }
     Enumeration<URL> toolDefinitionResources = container.getPortalClassLoader().getResources(AI_TOOLS_JSON_PATH);
@@ -241,10 +413,30 @@ public class McpServerToolService {
                                                                   ObjectUtils::firstNonNull));
   }
 
+  /**
+   * Reads the persisted tool definitions from the database, past the setting
+   * cache, which answers null on a failed read: a failure must not pass for
+   * an absence, which removes the stored definitions and rewrites them from
+   * the shipped files, administrator edits lost, on every node.
+   *
+   * @return the persisted tool definitions as a base64 JSON string, or null
+   *         when none were persisted yet
+   * @throws IllegalStateException when the store answers nothing at all,
+   *                                 which it never does: the guard is
+   *                                 defensive; a store failure passes
+   *                                 through, and the next access to the
+   *                                 definitions reads again
+   */
+  @SuppressWarnings("rawtypes")
   private String getToolsContent() {
-    SettingValue<?> settingValue = settingService.get(AI_AGENT_CONTEXT,
-                                                      TOOLS_SCOPE,
-                                                      TOOLS_KEY);
+    Map<String, SettingValue> settings = settingService.getSettingsByContextAndScope(AI_AGENT_CONTEXT.getName(),
+                                                                                     AI_AGENT_CONTEXT.getId(),
+                                                                                     TOOLS_SCOPE.getName(),
+                                                                                     TOOLS_SCOPE.getId());
+    if (settings == null) {
+      throw new IllegalStateException("No answer from the setting store");
+    }
+    SettingValue settingValue = settings.get(TOOLS_KEY);
     return settingValue == null || settingValue.getValue() == null ? null : settingValue.getValue().toString();
   }
 
