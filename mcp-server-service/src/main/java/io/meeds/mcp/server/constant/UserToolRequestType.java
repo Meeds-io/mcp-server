@@ -40,6 +40,19 @@ public enum UserToolRequestType {
    * The user kept the approval card for later: the call was not run and not
    * declined; the chat may store it so that it is decided later.
    */
-  APPROVAL_KEPT;
+  APPROVAL_KEPT,
+
+  /**
+   * The answer the call was made for was stopped, by the user or by the
+   * server: the call was not run, nobody declined it, and it isn't kept.
+   */
+  APPROVAL_STOPPED,
+
+  /**
+   * Sent only to the page that answered a card its server node doesn't wait on
+   * (any more), so that the page stops sending its answer. It says nothing of
+   * how the card ended, nor whether another node still waits on it.
+   */
+  APPROVAL_NOT_WAITING;
 
 }
