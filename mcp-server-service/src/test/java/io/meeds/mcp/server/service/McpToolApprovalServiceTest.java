@@ -20,6 +20,7 @@ package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.service.McpToolApprovalService.COMETD_CHANNEL;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.ARGUMENTS_TOO_LARGE_NOTE;
 import static io.meeds.mcp.server.util.McpToolUtils.MAX_PUBLISHED_INPUT_LENGTH;
@@ -39,8 +40,9 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -78,11 +80,17 @@ import io.meeds.mcp.server.model.UserToolTimeoutException;
 
 import lombok.SneakyThrows;
 
+/**
+ * A card waits for its answer however slow the machine: it expires only in the
+ * tests that check an expiry, which shorten the card timeout with
+ * {@link #letCardsExpire()}. Card calls run on the test's own threads, and the
+ * tear down ends them, so no test publishes an event into a later one.
+ */
 @SpringBootTest(classes = McpToolApprovalService.class, properties = {
   "meeds.mcp.tool.userApproval.timeout=200",
   "meeds.mcp.tool.userApproval.timeoutCheckInterval=50"
 })
-@Timeout(value = 5, unit = TimeUnit.SECONDS)
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
 class McpToolApprovalServiceTest {
 
   private static final String            USERNAME     = "root";
@@ -90,6 +98,18 @@ class McpToolApprovalServiceTest {
   private static final String            WS_CLIENT_ID = "ws-client-id";
 
   private static final String            REQUEST_ID   = "request-id";
+
+  /** How long a test waits for a state that is always reached, unless there is a defect. */
+  private static final long              WAIT_SECONDS = 30;
+
+  /** A card timeout that no test reaches. */
+  private static final long              NO_EXPIRY    = 600_000;
+
+  private final ExecutorService          cardCalls    = Executors.newCachedThreadPool();
+
+  /** The short card timeout this class configures. */
+  @Value("${meeds.mcp.tool.userApproval.timeout}")
+  private long                           shortTimeout;
 
   @MockitoBean
   private ContinuationService            continuationService;
@@ -134,12 +154,26 @@ class McpToolApprovalServiceTest {
                                                                          .createGrant(any(), any(), any());
     getRequests().clear();
     getAnswers().clear();
+    // The expiry checker first wakes the cards one card timeout after its
+    // start, so it starts with the short one
+    letCardsExpire();
     service.init();
+    setField("timeout", NO_EXPIRY);
   }
 
   @AfterEach
+  @SneakyThrows
   void tearDown() {
-    service.shutdown();
+    try {
+      // A card left pending expires, then publishes its last event before the
+      // mocks are reset
+      setField("timeout", 0L);
+      cardCalls.shutdown();
+      assertThat(cardCalls.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS)).as("card calls ended").isTrue();
+    } finally {
+      cardCalls.shutdownNow();
+      service.shutdown();
+    }
   }
 
   @Test
@@ -285,19 +319,20 @@ class McpToolApprovalServiceTest {
   void requestApprovalReturnsTrueWhenApproved() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         "conv",
-                                                                                         "tool",
-                                                                                         "{}",
-                                                                                         USERNAME));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME));
     awaitRequestRegistered(REQUEST_ID);
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
-    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
   }
 
   @Test
   @SneakyThrows
   void requestApprovalThrowsOnTimeout() {
+    letCardsExpire();
     assertThatThrownBy(() -> service.requestApproval(REQUEST_ID,
                                                      "conv",
                                                      "tool",
@@ -308,6 +343,7 @@ class McpToolApprovalServiceTest {
   @Test
   @SneakyThrows
   void requestApprovalWithoutConversationTimesOutInsteadOfFailing() {
+    letCardsExpire();
     // A null conversation id (or tool name) must reach the UI as an empty
     // string, not blow up the request in Map.of
     assertThatThrownBy(() -> service.requestApproval(REQUEST_ID,
@@ -326,14 +362,14 @@ class McpToolApprovalServiceTest {
   void requestApprovalWithoutConversationStillDeliversTheAnswer() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         null,
-                                                                                         "tool",
-                                                                                         "{}",
-                                                                                         USERNAME));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            null,
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME));
     awaitRequestRegistered(REQUEST_ID);
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, false);
-    assertThat(future.get(1, TimeUnit.SECONDS)).isFalse();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isFalse();
   }
 
   /**
@@ -345,19 +381,19 @@ class McpToolApprovalServiceTest {
   void requestApprovalPublishesTheTurnIdOnTheCard() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         "conv",
-                                                                                         "turn-7",
-                                                                                         "tool",
-                                                                                         "{}",
-                                                                                         USERNAME,
-                                                                                         null,
-                                                                                         false,
-                                                                                         null));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            "turn-7",
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME,
+                                                                            null,
+                                                                            false,
+                                                                            null));
     awaitRequestRegistered(REQUEST_ID);
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, false);
 
-    assertThat(future.get(1, TimeUnit.SECONDS)).isFalse();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isFalse();
     assertThat(publishedApprovalRequest()).contains("\"" + AI_AGENT_TOOL_TURN_ID_PARAM + "\":\"turn-7\"");
   }
 
@@ -366,24 +402,25 @@ class McpToolApprovalServiceTest {
   void requestApprovalDecisionIsTheSameWithoutATurnId() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         "conv",
-                                                                                         null,
-                                                                                         "tool",
-                                                                                         "{}",
-                                                                                         USERNAME,
-                                                                                         null,
-                                                                                         false,
-                                                                                         null));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            null,
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME,
+                                                                            null,
+                                                                            false,
+                                                                            null));
     awaitRequestRegistered(REQUEST_ID);
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
 
-    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
     assertThat(publishedApprovalRequest()).doesNotContain("\"" + AI_AGENT_TOOL_TURN_ID_PARAM + "\"");
   }
 
   @Test
   void requestApprovalOmitsABlankTurnId() {
+    letCardsExpire();
     assertThatThrownBy(() -> service.requestApproval(REQUEST_ID,
                                                      "conv",
                                                      "   ",
@@ -399,6 +436,7 @@ class McpToolApprovalServiceTest {
 
   @Test
   void requestApprovalDropsAnOverLongTurnId() {
+    letCardsExpire();
     assertThatThrownBy(() -> service.requestApproval(REQUEST_ID,
                                                      "conv",
                                                      "t".repeat(MAX_TURN_ID_LENGTH + 1),
@@ -421,26 +459,27 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void publishedStepsCarryThePlaceholderInsteadOfTheImage() {
     String input = bigImageInput();
-    McpToolGrantRequest grantRequest = new McpToolGrantRequest(REQUEST_ID, USERNAME, "upload", input, "agent-1", "conv", "mcp-internal", false);
+    McpToolGrantRequest grantRequest = new McpToolGrantRequest("image-card", USERNAME, "upload", input, "agent-1", "conv", "mcp-internal", false);
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> answered = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                           "conv",
-                                                                                           "turn-1",
-                                                                                           "upload",
-                                                                                           input,
-                                                                                           USERNAME,
-                                                                                           grantRequest,
-                                                                                           false,
-                                                                                           null));
-    awaitRequestRegistered(REQUEST_ID);
-    assertThat(getRequests().get(REQUEST_ID).getGrantRequest().toolInput()).isEqualTo(input);
-    service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
-    assertThat(answered.get(1, TimeUnit.SECONDS)).isTrue();
-    assertThatThrownBy(() -> service.requestApproval("timed-out", "conv", "turn-1", "upload", input, USERNAME, grantRequest, false, null))
-                                                                                                                                         .isInstanceOf(UserToolTimeoutException.class);
+    Future<Boolean> answered = cardCalls.submit(() -> service.requestApproval("image-card",
+                                                                              "conv",
+                                                                              "turn-1",
+                                                                              "upload",
+                                                                              input,
+                                                                              USERNAME,
+                                                                              grantRequest,
+                                                                              false,
+                                                                              null));
+    awaitRequestRegistered("image-card");
+    assertThat(getRequests().get("image-card").getGrantRequest().toolInput()).isEqualTo(input);
+    service.receiveAnswer("image-card", WS_CLIENT_ID, true);
+    assertThat(answered.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+    letCardsExpire();
+    assertThatThrownBy(() -> service.requestApproval("expired-image-card", "conv", "turn-1", "upload", input, USERNAME,
+                                                     grantRequest, false, null)).isInstanceOf(UserToolTimeoutException.class);
     service.traceToolExecution(UserToolExecution.builder()
-                                                .id(REQUEST_ID)
+                                                .id("image-card")
                                                 .username(USERNAME)
                                                 .toolName("upload")
                                                 .toolInput(input)
@@ -448,17 +487,17 @@ class McpToolApprovalServiceTest {
                                                 .startTime(System.currentTimeMillis())
                                                 .build());
 
-    ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
-    verify(continuationService, atLeastOnce()).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
-    assertThat(messages.getAllValues()).hasSize(5)
-                                       .allSatisfy(message -> assertThat(message).contains("[image, 2.0 MB]")
-                                                                                 .hasSizeLessThan(2_000));
-    @SuppressWarnings("unchecked")
-    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
-    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
-    assertThat(events.getAllValues()).hasSize(5)
-                                     .allSatisfy(event -> assertThat(event.get(AI_AGENT_TOOL_INPUT_PARAM)).contains("[image, 2.0 MB]")
-                                                                                                          .hasSizeLessThan(200));
+    assertThat(publishedMessages()).hasSize(5)
+                                   .allSatisfy(message -> assertThat(message).contains("[image, 2.0 MB]")
+                                                                             .hasSizeLessThan(2_000));
+    assertThat(publishedEvents()).extracting(event -> event.get(AI_AGENT_TOOL_ID_PARAM))
+                                 .containsExactly("image-card",
+                                                  "image-card",
+                                                  "expired-image-card",
+                                                  "expired-image-card",
+                                                  "image-card");
+    assertThat(publishedEvents()).allSatisfy(event -> assertThat(event.get(AI_AGENT_TOOL_INPUT_PARAM)).contains("[image, 2.0 MB]")
+                                                                                                      .hasSizeLessThan(200));
   }
 
   /**
@@ -701,18 +740,18 @@ class McpToolApprovalServiceTest {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
     when(grantService.getMaxDays()).thenReturn(14);
 
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         "conv",
-                                                                                         null,
-                                                                                         "sendEmail",
-                                                                                         "{}",
-                                                                                         USERNAME,
-                                                                                         grantRequest,
-                                                                                         true,
-                                                                                         constraint));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            null,
+                                                                            "sendEmail",
+                                                                            "{}",
+                                                                            USERNAME,
+                                                                            grantRequest,
+                                                                            true,
+                                                                            constraint));
     awaitRequestRegistered(REQUEST_ID);
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true, true, choice);
-    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
 
     ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
     verify(continuationService, atLeastOnce()).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
@@ -772,10 +811,9 @@ class McpToolApprovalServiceTest {
    */
   @Test
   @SneakyThrows
-  @SuppressWarnings("unchecked")
   void cardAnswerAndTimeoutCarryTheActingIdentity() {
     ActingIdentity actingIdentity = ActingIdentity.person(USERNAME, Origin.CHAT).withHop("COMPLETION").withHop("EMAIL_ASSISTANT");
-    McpToolGrantRequest grantRequest = new McpToolGrantRequest(REQUEST_ID,
+    McpToolGrantRequest grantRequest = new McpToolGrantRequest("identity-card",
                                                                USERNAME,
                                                                "send_email",
                                                                "{}",
@@ -786,24 +824,23 @@ class McpToolApprovalServiceTest {
                                                                actingIdentity);
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
 
-    Future<Boolean> answered = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                           "conv",
-                                                                                           null,
-                                                                                           "sendEmail",
-                                                                                           "{}",
-                                                                                           USERNAME,
-                                                                                           grantRequest,
-                                                                                           false,
-                                                                                           null));
-    awaitRequestRegistered(REQUEST_ID);
-    service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
-    assertThat(answered.get(1, TimeUnit.SECONDS)).isTrue();
-    assertThatThrownBy(() -> service.requestApproval("timed-out", "conv", null, "sendEmail", "{}", USERNAME, grantRequest, false, null))
-                                                                                                                              .isInstanceOf(UserToolTimeoutException.class);
+    Future<Boolean> answered = cardCalls.submit(() -> service.requestApproval("identity-card",
+                                                                              "conv",
+                                                                              null,
+                                                                              "sendEmail",
+                                                                              "{}",
+                                                                              USERNAME,
+                                                                              grantRequest,
+                                                                              false,
+                                                                              null));
+    awaitRequestRegistered("identity-card");
+    service.receiveAnswer("identity-card", WS_CLIENT_ID, true);
+    assertThat(answered.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+    letCardsExpire();
+    assertThatThrownBy(() -> service.requestApproval("expired-identity-card", "conv", null, "sendEmail", "{}", USERNAME,
+                                                     grantRequest, false, null)).isInstanceOf(UserToolTimeoutException.class);
 
-    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
-    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
-    List<Map<String, String>> payloads = events.getAllValues();
+    List<Map<String, String>> payloads = publishedEvents();
     assertThat(payloads).extracting(payload -> payload.get("type"))
                         .contains("APPROVAL_REQUEST", "APPROVAL_ANSWER", "APPROVAL_TIMEOUT");
     assertThat(payloads).allSatisfy(payload -> assertThat(payload).containsEntry("actorUserName", USERNAME)
@@ -821,19 +858,19 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void cardWithoutGrantRequestIsNotGrantable() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    Future<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                         "conv",
-                                                                                         null,
-                                                                                         "tool",
-                                                                                         "{}",
-                                                                                         USERNAME,
-                                                                                         null,
-                                                                                         true,
-                                                                                         null));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            null,
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME,
+                                                                            null,
+                                                                            true,
+                                                                            null));
     awaitRequestRegistered(REQUEST_ID);
     assertThat(getRequests().get(REQUEST_ID).isGrantable()).isFalse();
     service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
-    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
   }
 
   /**
@@ -853,39 +890,39 @@ class McpToolApprovalServiceTest {
       release.await();
       return grant;
     });
-    Future<Boolean> slow = CompletableFuture.supplyAsync(() -> service.requestApproval("slow",
-                                                                                       "conv",
-                                                                                       null,
-                                                                                       "send_email",
-                                                                                       "{}",
-                                                                                       USERNAME,
-                                                                                       grantRequest(),
-                                                                                       true,
-                                                                                       null));
+    Future<Boolean> slow = cardCalls.submit(() -> service.requestApproval("slow",
+                                                                          "conv",
+                                                                          null,
+                                                                          "send_email",
+                                                                          "{}",
+                                                                          USERNAME,
+                                                                          grantRequest(),
+                                                                          true,
+                                                                          null));
     awaitRequestRegistered("slow");
-    CompletableFuture<Void> answer = CompletableFuture.runAsync(() -> {
-      try {
-        service.receiveAnswer("slow", WS_CLIENT_ID, true, true, new McpToolGrantChoice(McpToolGrantScope.TOOL, 7, false));
-      } catch (IllegalAccessException e) {
-        throw new IllegalStateException(e);
-      }
+    Future<Void> answer = cardCalls.submit(() -> {
+      service.receiveAnswer("slow", WS_CLIENT_ID, true, true, new McpToolGrantChoice(McpToolGrantScope.TOOL, 7, false));
+      return null;
     });
-    assertThat(writing.await(1, TimeUnit.SECONDS)).isTrue();
+    try {
+      assertThat(writing.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
 
-    Future<Boolean> other = CompletableFuture.supplyAsync(() -> service.requestApproval("other",
-                                                                                        "conv",
-                                                                                        null,
-                                                                                        "send_email",
-                                                                                        "{}",
-                                                                                        USERNAME,
-                                                                                        null,
-                                                                                        false,
-                                                                                        null));
-    assertThatThrownBy(() -> other.get(2, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolTimeoutException.class);
-
-    release.countDown();
-    answer.get(1, TimeUnit.SECONDS);
-    assertThat(slow.get(1, TimeUnit.SECONDS)).isTrue();
+      letCardsExpire();
+      Future<Boolean> other = cardCalls.submit(() -> service.requestApproval("other",
+                                                                             "conv",
+                                                                             null,
+                                                                             "send_email",
+                                                                             "{}",
+                                                                             USERNAME,
+                                                                             null,
+                                                                             false,
+                                                                             null));
+      assertThatThrownBy(() -> other.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolTimeoutException.class);
+    } finally {
+      release.countDown();
+    }
+    answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+    assertThat(slow.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
   }
 
   /**
@@ -899,20 +936,21 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void alwaysAnswerOnATimedOutCardCreatesNoGrant() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    Future<Boolean> call = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                       "conv",
-                                                                                       null,
-                                                                                       "send_email",
-                                                                                       "{}",
-                                                                                       USERNAME,
-                                                                                       grantRequest(),
-                                                                                       true,
-                                                                                       null));
+    Future<Boolean> call = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                          "conv",
+                                                                          null,
+                                                                          "send_email",
+                                                                          "{}",
+                                                                          USERNAME,
+                                                                          grantRequest(),
+                                                                          true,
+                                                                          null));
     awaitRequestRegistered(REQUEST_ID);
     UserToolApprovalRequest request = getRequests().get(REQUEST_ID);
     UserToolApprovalAnswer answer = getAnswers().get(REQUEST_ID);
     synchronized (request) {
-      while (!request.isTimedOut((long) getField("timeout"))) {
+      letCardsExpire();
+      while (!request.isTimedOut(shortTimeout)) {
         Thread.sleep(10);
       }
       service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true, true, new McpToolGrantChoice(McpToolGrantScope.TOOL, 7, false));
@@ -921,7 +959,7 @@ class McpToolApprovalServiceTest {
       assertThat(answer.isAnswered()).isFalse();
     }
 
-    assertThatThrownBy(() -> call.get(2, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolTimeoutException.class);
+    assertThatThrownBy(() -> call.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolTimeoutException.class);
     verify(service, never()).createGrant(any(), any(), any());
     verify(grantService, never()).createGrant(any(), any(), any());
   }
@@ -984,15 +1022,45 @@ class McpToolApprovalServiceTest {
     return field.get(service);
   }
 
+  /**
+   * Waits until a card can be answered: the service records its request, then
+   * its answer.
+   */
   @SneakyThrows
   private void awaitRequestRegistered(String id) {
-    long deadline = System.currentTimeMillis() + 1000;
-    while (!getRequests().containsKey(id)) {
-      if (System.currentTimeMillis() > deadline) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+    while (!getRequests().containsKey(id) || !getAnswers().containsKey(id)) {
+      if (System.nanoTime() > deadline) {
         throw new AssertionError("Approval request was not registered");
       }
-      Thread.sleep(50);
+      Thread.sleep(10);
     }
+  }
+
+  /**
+   * Cards expire after the configured short timeout from now on.
+   */
+  private void letCardsExpire() {
+    setField("timeout", shortTimeout);
+  }
+
+  /**
+   * @return the messages sent to the user, in order
+   */
+  private List<String> publishedMessages() {
+    ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, atLeastOnce()).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
+    return messages.getAllValues();
+  }
+
+  /**
+   * @return the listener events of the cards, in order
+   */
+  @SuppressWarnings("unchecked")
+  private List<Map<String, String>> publishedEvents() {
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, atLeastOnce()).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    return events.getAllValues();
   }
 
   /**
