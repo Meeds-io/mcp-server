@@ -993,6 +993,27 @@ class McpToolServerServiceTest {
     assertFalse(result);
   }
 
+  /**
+   * An administrator who edits a tool its add-on marks "always ask", its
+   * approval switched off included, leaves the mark, in the running server and
+   * in what is stored. Mutant: the mark cleared by the edit.
+   */
+  @Test
+  void updateToolDefinition_keepsTheAlwaysAskMarkOfTheAddon() { // NOSONAR
+    SimpleToolDefinition marked = tool(ALPHA_TOOL, "Old", TYPE_OBJECT, true, false);
+    marked.setAlwaysAsk(true);
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, marked));
+    ArgumentCaptor<SettingValue<?>> stored = ArgumentCaptor.forClass(SettingValue.class);
+
+    mcpServerToolService.updateToolDefinition(ALPHA_TOOL, NEW_TITLE, NEW_DESCRIPTION, TYPE_OBJECT, false, false);
+
+    assertTrue(mcpServerToolService.isAlwaysAsk(ALPHA_TOOL));
+    verify(settingService, times(2)).set(any(), any(), any(), stored.capture());
+    SimpleToolDefinition saved = McpToolUtils.fromJsonStringBase64(stored.getAllValues().get(1).getValue().toString()).tools().get(0);
+    assertFalse(saved.isRequireApproval());
+    assertTrue(saved.isAlwaysAsk());
+  }
+
   @Test
   void updateToolDefinition_updatesFields_persistsBase64_andNotifiesListeners() { // NOSONAR
     SimpleToolDefinition existing = tool(ALPHA_TOOL, "Old", "{\"a\":1}", false, false);

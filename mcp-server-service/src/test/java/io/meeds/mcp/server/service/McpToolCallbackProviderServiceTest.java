@@ -74,6 +74,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -883,6 +884,32 @@ class McpToolCallbackProviderServiceTest {
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(false);
 
     assertThrows(io.meeds.mcp.server.model.UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+  }
+
+  /**
+   * An "always ask" tool its user approves runs once; one they decline never
+   * runs, and is traced as declined. Mutant: the answer of the card of an
+   * "always ask" tool not read.
+   *
+   * @param approved the card's answer
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  void call_alwaysAskTool_runsOnlyOnceApproved(boolean approved) {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    when(mcpServerToolService.isAlwaysAsk(TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    answerCard(approved);
+
+    if (approved) {
+      assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+    } else {
+      assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+    }
+
+    List<UserToolRequestType> steps = traces().stream().map(UserToolExecution::getToolExecutionType).toList();
+    assertEquals(approved, steps.contains(UserToolRequestType.TOOL_EXECUTION_START), steps.toString());
+    assertEquals(!approved, steps.contains(UserToolRequestType.TOOL_EXECUTION_DENIED), steps.toString());
   }
 
   /**
