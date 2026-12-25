@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
@@ -221,12 +222,13 @@ public class McpServerToolService {
   }
 
   /**
-   * Tells whether an administrator marked a tool "always ask": every call
+   * Tells whether a tool is marked "always ask", by the add-on that ships it
+   * ({@link #isShippedAlwaysAsk(String)}) or by an administrator: every call
    * needs the user's approval on a card, no standing approval ever covers it,
    * and a caller that can't be asked (a token without the approval scope, such
    * as an external MCP client's) is refused.
    * <p>
-   * Read from the database on every call, never from a node-local memo nor
+   * The administrator's flag is read from the database on every call, never from a node-local memo nor
    * from the setting cache, whose {@code get} answers null on a read failure
    * exactly as for an absent flag. An absent flag means "not always ask"; a
    * read that fails means "always ask": no standing approval applies to a
@@ -239,6 +241,9 @@ public class McpServerToolService {
   public boolean isAlwaysAsk(String toolName) {
     if (StringUtils.isBlank(toolName)) {
       return false;
+    }
+    if (isShippedAlwaysAsk(toolName)) {
+      return true;
     }
     Map<String, SettingValue> flags;
     try {
@@ -255,18 +260,34 @@ public class McpServerToolService {
   }
 
   /**
-   * @return the names of the tools marked "always ask", sorted
+   * Tells whether the add-on that ships a tool marks it "always ask" in its
+   * definition ({@code always_ask}): no administrator removes that mark.
+   *
+   * @param toolName the MCP tool name
+   * @return true when the tool is known and its shipped definition marks it
+   */
+  public boolean isShippedAlwaysAsk(String toolName) {
+    SimpleToolDefinition toolDefinition = StringUtils.isBlank(toolName) ? null : getToolDefinition(toolName);
+    return toolDefinition != null && toolDefinition.isAlwaysAsk();
+  }
+
+  /**
+   * @return the names of the tools marked "always ask", by the add-on that
+   *         ships them or by an administrator, sorted
    * @throws IllegalStateException when the flags can't be read
    */
   public List<String> getAlwaysAskToolNames() {
-    return readAlwaysAskFlags().entrySet()
-                               .stream()
-                               .filter(e -> e.getValue() != null
-                                            && e.getValue().getValue() != null
-                                            && Boolean.parseBoolean(e.getValue().getValue().toString()))
-                               .map(Map.Entry::getKey)
-                               .sorted()
-                               .toList();
+    Stream<String> flaggedNames = readAlwaysAskFlags().entrySet()
+                                                      .stream()
+                                                      .filter(e -> e.getValue() != null
+                                                                   && e.getValue().getValue() != null
+                                                                   && Boolean.parseBoolean(e.getValue().getValue().toString()))
+                                                      .map(Map.Entry::getKey);
+    Stream<String> shippedNames = getToolDefinitions().values()
+                                                      .stream()
+                                                      .filter(SimpleToolDefinition::isAlwaysAsk)
+                                                      .map(SimpleToolDefinition::getName);
+    return Stream.concat(flaggedNames, shippedNames).distinct().sorted().toList();
   }
 
   /**
@@ -275,10 +296,15 @@ public class McpServerToolService {
    * @param toolName  the MCP tool name, which must exist
    * @param alwaysAsk the new flag
    * @throws IllegalArgumentException when the tool doesn't exist
+   * @throws IllegalStateException    when the mark to remove is the add-on's
+   *                                    own
    */
   public void setAlwaysAsk(String toolName, boolean alwaysAsk) {
     if (getToolDefinition(toolName) == null) {
       throw new IllegalArgumentException("Tool with name '%s' not found".formatted(toolName));
+    }
+    if (!alwaysAsk && isShippedAlwaysAsk(toolName)) {
+      throw new IllegalStateException("Tool '%s' always asks: its add-on requires it".formatted(toolName));
     }
     log.info("Set AI Agent Tool '{}' always ask: {}", toolName, alwaysAsk);
     if (alwaysAsk) {
@@ -900,8 +926,8 @@ public class McpServerToolService {
   }
 
   /**
-   * Gives a persisted definition the icon, the space scope and the
-   * {@code readOnlyHint} of its shipped file, keeping every value the
+   * Gives a persisted definition the icon, the space scope, the "always ask"
+   * mark and the {@code readOnlyHint} of its shipped file, keeping every value the
    * administrator may have edited. The hint tells a read from a write for a
    * call limited to a space, which is checked against the shipped space scope,
    * so both come from the same file. A space scope or a hint the file no
@@ -909,13 +935,14 @@ public class McpServerToolService {
    *
    * @param savedDefinition   the persisted definition
    * @param shippedDefinition the definition read from the add-on's file
-   * @return the persisted definition, with the shipped icon, space scope and
-   *         read-only hint
+   * @return the persisted definition, with the shipped icon, space scope,
+   *         "always ask" mark and read-only hint
    */
   private SimpleToolDefinition withShippedAddonFields(SimpleToolDefinition savedDefinition,
                                                       SimpleToolDefinition shippedDefinition) {
     savedDefinition.setIcon(shippedDefinition.getIcon());
     savedDefinition.setSpaceScope(shippedDefinition.getSpaceScope());
+    savedDefinition.setAlwaysAsk(shippedDefinition.isAlwaysAsk());
     savedDefinition.setAnnotations(withReadOnlyHint(savedDefinition.getAnnotations(),
                                                     shippedDefinition.getAnnotations() == null ? null :
                                                                                                shippedDefinition.getAnnotations()
