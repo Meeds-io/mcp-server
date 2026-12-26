@@ -46,6 +46,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.McpToolGrantScope;
+import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
@@ -152,6 +153,72 @@ class McpToolGrantServiceTest {
   void noGrantOnRetry() {
     assertThat(service.findApplicableGrant(request(true), ARGUMENTS)).isNull();
     verify(provider, never()).findGrants(any(), any());
+  }
+
+  /**
+   * The approval of a call is the provider's to give, whatever the tool's own
+   * rules on standing approvals. Mutant: those rules asked first.
+   */
+  @Test
+  void approvedCallIsTakenWhateverTheToolsRules() {
+    lenient().when(evaluator.allowsStandingApproval(any(), any())).thenReturn(false);
+    McpToolApprovedCallRequest call = approvedCall("conv-1", "proposal:42", 42L);
+    assertThat(service.takeApprovedCall(call, false)).isFalse();
+
+    when(provider.takeApprovedCall(call)).thenReturn(true);
+    assertThat(service.takeApprovedCall(call, false)).isTrue();
+    verify(provider, never()).findGrants(any(), any());
+  }
+
+  /**
+   * No approval is taken for a retried answer, nor for a call missing its
+   * conversation, turn or proposal, and the provider isn't asked. Mutants: each
+   * of the four checks removed.
+   */
+  @Test
+  void approvedCallIsNotLookedForWithoutItsProposal() {
+    lenient().when(provider.takeApprovedCall(any())).thenReturn(true);
+
+    assertThat(service.takeApprovedCall(approvedCall("conv-1", "proposal:42", 42L), true)).isFalse();
+    assertThat(service.takeApprovedCall(approvedCall(null, "proposal:42", 42L), false)).isFalse();
+    assertThat(service.takeApprovedCall(approvedCall("conv-1", " ", 42L), false)).isFalse();
+    assertThat(service.takeApprovedCall(approvedCall("conv-1", "proposal:42", null), false)).isFalse();
+    assertThat(service.takeApprovedCall(null, false)).isFalse();
+    verify(provider, never()).takeApprovedCall(any());
+  }
+
+  /**
+   * Without a provider, or when it fails, the call was approved by nobody.
+   * Mutants: the missing provider not checked; its failure let out.
+   */
+  @Test
+  void approvedCallNeedsAWorkingProvider() {
+    McpToolApprovedCallRequest call = approvedCall("conv-1", "proposal:42", 42L);
+    when(provider.takeApprovedCall(call)).thenThrow(new IllegalStateException("broken"));
+    assertThat(service.takeApprovedCall(call, false)).isFalse();
+
+    when(providers.getIfUnique()).thenReturn(null);
+    assertThat(service.takeApprovedCall(call, false)).isFalse();
+  }
+
+  /**
+   * A provider that keeps no approved call approves none. Mutant: true by
+   * default.
+   */
+  @Test
+  void aProviderApprovesNoCallByDefault() {
+    McpToolGrantProvider grantsOnly = mock(McpToolGrantProvider.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    assertThat(grantsOnly.takeApprovedCall(approvedCall("conv-1", "proposal:42", 42L))).isFalse();
+  }
+
+  /**
+   * @param conversationId the conversation the call announced
+   * @param turnId         the turn it announced
+   * @param proposalId     the proposal it announced
+   * @return the user's call of the tool
+   */
+  private static McpToolApprovedCallRequest approvedCall(String conversationId, String turnId, Long proposalId) {
+    return new McpToolApprovedCallRequest(USER, TOOL, "{\"to\":\"a@example.com\"}", AGENT, conversationId, turnId, proposalId);
   }
 
   /**

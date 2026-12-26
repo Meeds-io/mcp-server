@@ -36,6 +36,7 @@ import org.springframework.stereotype.Service;
 
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.McpToolGrantScope;
+import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
@@ -53,14 +54,18 @@ import lombok.extern.slf4j.Slf4j;
  * {@link McpToolGrantProvider} another add-on contributes, and argument limits
  * are evaluated by the tool's own {@link McpToolGrantConstraintEvaluator}.
  * <p>
- * Every provider answer is checked again here, so the provider can never widen
- * a decision: owner, tool, expiry (strictly before), agent, interactivity and
+ * Every grant a provider lists is checked again here, so its list can never
+ * widen a decision: owner, tool, expiry (strictly before), agent, interactivity and
  * constraint. A grant is <em>interactive-only</em> unless it is explicitly
  * {@code unattended}: it then covers a call only
  * when the call comes from a chat conversation, so a grant chosen while the
  * user watched never authorizes a run without them. No grant applies to a call
  * of a retried answer: a retry repeats a question the user already saw
  * answered, and its writes ask again.
+ * <p>
+ * The approval of one call given before it was made
+ * ({@link #takeApprovedCall(McpToolApprovedCallRequest, boolean)}) is no grant:
+ * the provider holds it and compares it with the call, and its answer decides.
  */
 @Service
 @Slf4j
@@ -139,6 +144,39 @@ public class McpToolGrantService {
                  .filter(grant -> covers(grant, request, arguments, now))
                  .min(Comparator.comparing(grant -> grant.getOwnerType() == McpToolGrantOwnerType.USER ? 0 : 1))
                  .orElse(null);
+  }
+
+  /**
+   * Takes the approval a person gave to this very call before it was made, by
+   * approving the proposal it runs. Unlike a standing approval, neither an
+   * "always ask" tool nor a tool's own rules refuse it, since a person approved
+   * that call itself. A call of a retried answer never takes one, nor does a
+   * call missing its user, tool, conversation, turn or proposal; without a
+   * provider, or when it fails, the call is approved on a card.
+   *
+   * @param request the call as the server resolved it
+   * @param retry   whether the call belongs to a retried answer
+   * @return true when the call was approved, its approval then taken
+   */
+  public boolean takeApprovedCall(McpToolApprovedCallRequest request, boolean retry) {
+    McpToolGrantProvider provider = getProvider();
+    if (provider == null
+        || request == null
+        || retry
+        || request.proposalId() == null
+        || StringUtils.isAnyBlank(request.username(), request.toolName(), request.conversationId(), request.turnId())) {
+      return false;
+    }
+    try {
+      return provider.takeApprovedCall(request);
+    } catch (RuntimeException e) {
+      log.warn("The approval of proposal '{}' for user '{}' and tool '{}' couldn't be read, the call is approved on a card",
+               request.proposalId(),
+               request.username(),
+               request.toolName(),
+               e);
+      return false;
+    }
   }
 
   /**
