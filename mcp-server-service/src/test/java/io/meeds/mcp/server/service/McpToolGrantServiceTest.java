@@ -21,6 +21,7 @@ package io.meeds.mcp.server.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -51,6 +52,7 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.plugin.McpToolGrantConstraintEvaluator;
 import io.meeds.mcp.server.plugin.McpToolGrantProvider;
 
@@ -172,8 +174,8 @@ class McpToolGrantServiceTest {
 
   /**
    * No approval is taken for a retried answer, nor for a call missing its
-   * conversation, turn or proposal, and the provider isn't asked. Mutants: each
-   * of the four checks removed.
+   * user, tool, conversation, turn or proposal, and the provider isn't asked.
+   * Mutants: each of these checks removed.
    */
   @Test
   void approvedCallIsNotLookedForWithoutItsProposal() {
@@ -183,6 +185,8 @@ class McpToolGrantServiceTest {
     assertThat(service.takeApprovedCall(approvedCall(null, "proposal:42", 42L), false)).isFalse();
     assertThat(service.takeApprovedCall(approvedCall("conv-1", " ", 42L), false)).isFalse();
     assertThat(service.takeApprovedCall(approvedCall("conv-1", "proposal:42", null), false)).isFalse();
+    assertThat(service.takeApprovedCall(new McpToolApprovedCallRequest(" ", TOOL, "{}", AGENT, "conv-1", "proposal:42", 42L), false)).isFalse();
+    assertThat(service.takeApprovedCall(new McpToolApprovedCallRequest(USER, null, "{}", AGENT, "conv-1", "proposal:42", 42L), false)).isFalse();
     assertThat(service.takeApprovedCall(null, false)).isFalse();
     verify(provider, never()).takeApprovedCall(any());
   }
@@ -202,12 +206,23 @@ class McpToolGrantServiceTest {
   }
 
   /**
+   * A proposal's call sent twice is refused, not asked again. Mutant: the
+   * refusal read as a failure of the provider, which shows a card.
+   */
+  @Test
+  void approvedCallSentTwiceIsRefused() {
+    McpToolApprovedCallRequest call = approvedCall("conv-1", "proposal:42", 42L);
+    when(provider.takeApprovedCall(call)).thenThrow(new UserToolRefusedException("already started"));
+    assertThatThrownBy(() -> service.takeApprovedCall(call, false)).isInstanceOf(UserToolRefusedException.class);
+  }
+
+  /**
    * A provider that keeps no approved call approves none. Mutant: true by
    * default.
    */
   @Test
   void aProviderApprovesNoCallByDefault() {
-    McpToolGrantProvider grantsOnly = mock(McpToolGrantProvider.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    McpToolGrantProvider grantsOnly = mock(McpToolGrantProvider.class, CALLS_REAL_METHODS);
     assertThat(grantsOnly.takeApprovedCall(approvedCall("conv-1", "proposal:42", 42L))).isFalse();
   }
 

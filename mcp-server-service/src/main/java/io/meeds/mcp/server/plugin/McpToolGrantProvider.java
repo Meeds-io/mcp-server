@@ -23,6 +23,7 @@ import java.util.List;
 import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 
 /**
  * The store of standing tool approvals, contributed by another add-on (the AI
@@ -86,6 +87,10 @@ public interface McpToolGrantProvider {
    * @param request the call as the server resolved it
    * @return true when the call was approved, its approval then taken; false,
    *         the approval left in place, for any other call
+   * @throws UserToolRefusedException when the approval of that proposal was
+   *                                    already taken by a call the provider is
+   *                                    still waiting for: the same call sent
+   *                                    twice is refused, not asked again
    */
   default boolean takeApprovedCall(McpToolApprovedCallRequest request) {
     return false;

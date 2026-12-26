@@ -41,6 +41,7 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.plugin.McpToolGrantConstraintEvaluator;
 import io.meeds.mcp.server.plugin.McpToolGrantProvider;
 
@@ -55,8 +56,8 @@ import lombok.extern.slf4j.Slf4j;
  * are evaluated by the tool's own {@link McpToolGrantConstraintEvaluator}.
  * <p>
  * Every grant a provider lists is checked again here, so its list can never
- * widen a decision: owner, tool, expiry (strictly before), agent, interactivity and
- * constraint. A grant is <em>interactive-only</em> unless it is explicitly
+ * widen a decision: owner, tool, expiry (strictly before), agent, interactivity
+ * and constraint. A grant is <em>interactive-only</em> unless it is explicitly
  * {@code unattended}: it then covers a call only
  * when the call comes from a chat conversation, so a grant chosen while the
  * user watched never authorizes a run without them. No grant applies to a call
@@ -157,6 +158,8 @@ public class McpToolGrantService {
    * @param request the call as the server resolved it
    * @param retry   whether the call belongs to a retried answer
    * @return true when the call was approved, its approval then taken
+   * @throws UserToolRefusedException when the provider is still waiting for
+   *           the proposal's call
    */
   public boolean takeApprovedCall(McpToolApprovedCallRequest request, boolean retry) {
     McpToolGrantProvider provider = getProvider();
@@ -169,6 +172,8 @@ public class McpToolGrantService {
     }
     try {
       return provider.takeApprovedCall(request);
+    } catch (UserToolRefusedException e) {
+      throw e; // the proposal's call already runs: asking again could run it twice
     } catch (RuntimeException e) {
       log.warn("The approval of proposal '{}' for user '{}' and tool '{}' couldn't be read, the call is approved on a card",
                request.proposalId(),

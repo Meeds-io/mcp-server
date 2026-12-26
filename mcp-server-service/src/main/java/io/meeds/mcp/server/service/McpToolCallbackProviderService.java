@@ -328,8 +328,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * check, the space scope check of a call limited to one space (which may
      * fill the space argument the tool then runs with), the add-ons' prechecks
      * of the call, then for an approval-gated or "always ask" tool the approval
-     * already given to this call, the standing approval or the card, then the tool itself, each step traced to the
-     * user's chat with who acted, for whom and through which agents.
+     * already given to this call, the standing approval or the card, then the
+     * tool itself, each step traced to the user's chat with who acted, for whom
+     * and through which agents.
      * <p>
      * The bound ACL identity is the acting identity's subject, and nothing
      * else: the call is refused, traced as an error, when the identity the
@@ -794,6 +795,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * @param grantRequest     the call as the server resolved it
      * @param executionBuilder the trace builder of the call
      * @return true when the call was approved, false when it still has to be
+     * @throws UserToolRefusedException when the provider is still waiting for
+     *           the proposal's call
      */
     private boolean runApprovedCall(String turnId,
                                     String receivedInput,

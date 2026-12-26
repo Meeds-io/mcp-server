@@ -2074,9 +2074,9 @@ class McpToolCallbackProviderServiceTest {
   /**
    * The call of an approved proposal runs without a card, for an "always ask"
    * tool too, and is traced as granted under no stored grant, with who approved
-   * it; no standing approval is looked for. Mutants: the approval not looked
-   * for when the tool always asks; the card asked although it was taken; the
-   * step not traced as granted.
+   * it; no standing approval is looked for, nor counted as used when one covers
+   * the call too. Mutants: the approval not looked for when the tool always
+   * asks; the card asked although it was taken; the step not traced as granted.
    *
    * @param alwaysAsk whether the tool always asks
    */
@@ -2086,12 +2086,15 @@ class McpToolCallbackProviderServiceTest {
     bindApprovedProposal();
     when(mcpServerToolService.isAlwaysAsk(TOOL_METHOD)).thenReturn(alwaysAsk);
     lenient().when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any()))
+             .thenReturn(McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.USER).build());
     when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenReturn(true);
 
     assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
 
     verifyNoCard();
     verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+    verify(mcpToolGrantService, never()).recordUse(any(), any());
     UserToolExecution last = traces().getLast();
     assertEquals(UserToolRequestType.TOOL_EXECUTION_FINISHED, last.getToolExecutionType());
     assertEquals("mary", last.getApprovedBy());
@@ -2157,6 +2160,21 @@ class McpToolCallbackProviderServiceTest {
     verify(mcpToolGrantService).takeApprovedCall(any(), eq(false));
     verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
     verify(mcpToolApprovalService).requestApproval(any(), any(), any(), any(), any(), any(), any(), eq(false), eq(null));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * The call of a proposal sent again while it runs is refused, with no card
+   * a page could answer. Mutant: the card asked.
+   */
+  @Test
+  void call_approvedProposalSentTwice_isRefusedWithoutACard() {// NOSONAR
+    bindApprovedProposal();
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenThrow(new UserToolRefusedException("already started"));
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verifyNoCard();
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
   }
 
