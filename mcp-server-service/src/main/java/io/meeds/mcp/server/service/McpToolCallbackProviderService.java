@@ -29,6 +29,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.getCurrentConversationId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalApprover;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentRunId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTargetState;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
@@ -77,6 +78,7 @@ import org.springframework.util.MimeType;
 import org.springframework.util.ReflectionUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
@@ -95,6 +97,7 @@ import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
+import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
@@ -448,6 +451,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           // since a standing approval let it run (EXO-98324)
           mcpToolApprovalService.checkNotStopped(getAskedUser(grantRequest), conversationId, turnId);
         }
+        checkTargetUnchanged(toolName, toolInput, userIdentity.getUserId());
         // set once nothing can refuse the call any more: a call refused before
         // it runs is never traced as one a person approved
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
@@ -476,7 +480,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                   .build());
         throw e;
       } catch (McpToolPrecheckRefusedException e) {
-        // refused before its card, as the tool itself would refuse it: traced
+        // refused before its card, as the tool itself would refuse it, or
+        // because its target couldn't be compared after it: traced
         // as the tool's refusal, logged as an expected one
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_ERROR)
                                                                   .toolOutput("Error: %s".formatted(e.getMessage()))
@@ -496,6 +501,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       } catch (UserToolKeptException e) {
         // kept for later by the user: not run, not declined
         mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_KEPT)
+                                                                  .completed(true)
+                                                                  .build());
+        throw e;
+      } catch (UserToolOutdatedException e) {
+        // what it replaces changed since it was read: not run, not declined
+        mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_OUTDATED)
                                                                   .completed(true)
                                                                   .build());
         throw e;
@@ -580,7 +591,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           || e instanceof UserToolRefusedException
           || e instanceof UserToolTimeoutException
           || e instanceof UserToolKeptException
-          || e instanceof UserToolStoppedException;
+          || e instanceof UserToolStoppedException
+          || e instanceof UserToolOutdatedException;
     }
 
     /**
@@ -759,6 +771,26 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       if (mcpToolPrecheckService != null) {
         mcpToolPrecheckService.check(toolName, grantArguments(toolInput), username, authentication);
       }
+    }
+
+    /**
+     * Refuses the call when what it replaces changed since the internal client
+     * read it (EXO-98327), checked once the call is approved or allowed. The
+     * call's database session stays open while its card waits: it is restarted
+     * first, so that a target loaded before the card is read as it stands now.
+     *
+     * @param toolName  the MCP tool name
+     * @param toolInput the call input
+     * @param username  the user the call runs as
+     * @throws UserToolOutdatedException when the target changed
+     */
+    private void checkTargetUnchanged(String toolName, String toolInput, String username) {
+      String expectedState = getCurrentTargetState();
+      if (mcpToolPrecheckService == null || expectedState == null) {
+        return;
+      }
+      RequestLifeCycle.restartTransaction();
+      mcpToolPrecheckService.checkTargetUnchanged(toolName, grantArguments(toolInput), username, expectedState);
     }
 
     /**

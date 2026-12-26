@@ -49,6 +49,12 @@ public enum UserToolRequestType {
   APPROVAL_STOPPED,
 
   /**
+   * What the call replaces changed after the caller read it: the call was not
+   * run, approved or allowed as it was, and nobody declined it.
+   */
+  TOOL_EXECUTION_OUTDATED,
+
+  /**
    * Sent only to the page that answered a card its server node doesn't wait on
    * (any more), so that the page stops sending its answer. It says nothing of
    * how the card ended, nor whether another node still waits on it.
