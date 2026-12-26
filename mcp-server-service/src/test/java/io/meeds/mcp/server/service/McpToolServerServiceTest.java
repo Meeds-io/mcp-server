@@ -993,6 +993,27 @@ class McpToolServerServiceTest {
     assertFalse(result);
   }
 
+  /**
+   * An administrator who edits a tool its add-on marks "always ask", its
+   * approval switched off included, leaves the mark, in the running server and
+   * in what is stored. Mutant: the mark cleared by the edit.
+   */
+  @Test
+  void updateToolDefinition_keepsTheAlwaysAskMarkOfTheAddon() { // NOSONAR
+    SimpleToolDefinition marked = tool(ALPHA_TOOL, "Old", TYPE_OBJECT, true, false);
+    marked.setAlwaysAsk(true);
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, marked));
+    ArgumentCaptor<SettingValue<?>> stored = ArgumentCaptor.forClass(SettingValue.class);
+
+    mcpServerToolService.updateToolDefinition(ALPHA_TOOL, NEW_TITLE, NEW_DESCRIPTION, TYPE_OBJECT, false, false);
+
+    assertTrue(mcpServerToolService.isAlwaysAsk(ALPHA_TOOL));
+    verify(settingService, times(2)).set(any(), any(), any(), stored.capture());
+    SimpleToolDefinition saved = McpToolUtils.fromJsonStringBase64(stored.getAllValues().get(1).getValue().toString()).tools().get(0);
+    assertFalse(saved.isRequireApproval());
+    assertTrue(saved.isAlwaysAsk());
+  }
+
   @Test
   void updateToolDefinition_updatesFields_persistsBase64_andNotifiesListeners() { // NOSONAR
     SimpleToolDefinition existing = tool(ALPHA_TOOL, "Old", "{\"a\":1}", false, false);
@@ -1162,6 +1183,7 @@ class McpToolServerServiceTest {
    */
   @Test
   void isAlwaysAsk_readsTheStoreOnEveryCall() {// NOSONAR
+    mcpServerToolService.setToolDefinitions(Map.of(TOOL_NAME, tool(TOOL_NAME, "T", TYPE_OBJECT, true, false)));
     when(settingService.getSettingsByContextAndScope("GLOBAL", "AI_AGENT", "APPLICATION", "AI_AGENT_TOOL_ALWAYS_ASK"))
                                                                                                                    .thenReturn(Map.of(TOOL_NAME,
                                                                                                                                       SettingValue.create("true")),
@@ -1179,6 +1201,7 @@ class McpToolServerServiceTest {
    */
   @Test
   void isAlwaysAsk_failsClosedWhenTheFlagCantBeRead() {// NOSONAR
+    mcpServerToolService.setToolDefinitions(Map.of(TOOL_NAME, tool(TOOL_NAME, "T", TYPE_OBJECT, true, false)));
     when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"))
                                                                                 .thenReturn(null);
 
@@ -1192,6 +1215,7 @@ class McpToolServerServiceTest {
    */
   @Test
   void getAlwaysAskToolNames_listsTheFlaggedTools() {// NOSONAR
+    mcpServerToolService.setToolDefinitions(Map.of(TOOL_NAME, tool(TOOL_NAME, "T", TYPE_OBJECT, true, false)));
     when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenReturn(Map.of("b_tool",
                                                                                                     SettingValue.create("true"),
                                                                                                     "a_tool",
@@ -1219,6 +1243,61 @@ class McpToolServerServiceTest {
     verify(settingService).remove(any(), any(), eq(TOOL_NAME));
 
     assertThrows(IllegalArgumentException.class, () -> mcpServerToolService.setAlwaysAsk("unknown_tool", true));
+  }
+
+  /**
+   * A tool its add-on marks "always ask" always asks, with no flag in the
+   * store, is listed with the flagged ones, and no administrator removes the
+   * mark. Mutants: the shipped mark not read; the refusal removed.
+   */
+  @Test
+  void isAlwaysAsk_holdsForAToolItsAddonMarks() {// NOSONAR
+    SimpleToolDefinition marked = tool(BETA_TOOL, "B", TYPE_OBJECT, true, false);
+    marked.setAlwaysAsk(true);
+    mcpServerToolService.setToolDefinitions(Map.of(TOOL_NAME,
+                                                   tool(TOOL_NAME, "T", TYPE_OBJECT, true, false),
+                                                   BETA_TOOL,
+                                                   marked));
+    when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenReturn(Map.of(ALPHA_TOOL,
+                                                                                                    SettingValue.create("true")));
+
+    assertTrue(mcpServerToolService.isAlwaysAsk(BETA_TOOL));
+    assertTrue(mcpServerToolService.isShippedAlwaysAsk(BETA_TOOL));
+    assertFalse(mcpServerToolService.isAlwaysAsk(TOOL_NAME));
+    assertFalse(mcpServerToolService.isShippedAlwaysAsk("unknown_tool"));
+    assertFalse(mcpServerToolService.isShippedAlwaysAsk(" "));
+    assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), mcpServerToolService.getAlwaysAskToolNames());
+    assertThrows(IllegalStateException.class, () -> mcpServerToolService.setAlwaysAsk(BETA_TOOL, false));
+    verify(settingService, never()).remove(any(), any(), eq(BETA_TOOL));
+  }
+
+  /**
+   * The "always ask" mark belongs to the add-on: a persisted definition takes
+   * the shipped file's, whether the persisted copy lacks it or still carries
+   * one the file dropped. Mutant: the mark not copied from the shipped file.
+   *
+   * @param tmp a temporary folder
+   */
+  @Test
+  void getToolDefinitions_takesTheAlwaysAskMarkFromTheShippedFile(// NOSONAR
+                                                                 @TempDir
+                                                                 Path tmp) {
+    ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
+    SimpleToolDefinition shippedAlpha = tool(ALPHA_TOOL, "ParsedDesc", TYPE_OBJECT, true, false);
+    shippedAlpha.setAlwaysAsk(true);
+    SimpleToolDefinition shippedBeta = tool(BETA_TOOL, "ParsedBeta", TYPE_OBJECT, true, false);
+    SimpleToolDefinition savedAlpha = tool(ALPHA_TOOL, "SavedDesc", TYPE_OBJECT, false, false);
+    SimpleToolDefinition savedBeta = tool(BETA_TOOL, "SavedBeta", TYPE_OBJECT, true, false);
+    savedBeta.setAlwaysAsk(true);
+    storeDefinitions(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(savedAlpha, savedBeta))));
+    mockContainerResources(writeToolDefinitionsJson(tmp, List.of(shippedAlpha, shippedBeta)));
+
+    Map<String, SimpleToolDefinition> defs = mcpServerToolService.getToolDefinitions();
+
+    assertTrue(defs.get(ALPHA_TOOL).isAlwaysAsk());
+    assertEquals("SavedDesc", defs.get(ALPHA_TOOL).getDescription());
+    assertTrue(new SimpleToolDefinition(defs.get(ALPHA_TOOL)).isAlwaysAsk());
+    assertFalse(defs.get(BETA_TOOL).isAlwaysAsk());
   }
 
   /**

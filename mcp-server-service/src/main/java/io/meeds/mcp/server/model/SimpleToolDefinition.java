@@ -111,6 +111,16 @@ public class SimpleToolDefinition implements ToolDefinition {
   private SpaceScopeDeclaration spaceScope;
 
   /**
+   * Whether every call of the tool shows its card, whatever an administrator
+   * or a user allowed: a caller that can't show one is refused. Owned by the
+   * add-on, like the icon: always read from its file, never from the persisted
+   * copy, so no administrator switches it off.
+   */
+  @JsonProperty("always_ask")
+  @JsonInclude(Include.NON_DEFAULT)
+  private boolean         alwaysAsk;
+
+  /**
    * Builds a definition with no icon.
    *
    * @param name            the tool name
@@ -138,7 +148,8 @@ public class SimpleToolDefinition implements ToolDefinition {
   }
 
   /**
-   * Copies a definition, its icon, its space scope and its unknown keys included.
+   * Copies a definition, its icon, its space scope, its "always ask" mark and its
+   * unknown keys included.
    *
    * @param simpleToolDefinition the definition to copy
    */
@@ -154,6 +165,7 @@ public class SimpleToolDefinition implements ToolDefinition {
     this.unknownProperties = simpleToolDefinition.unknownProperties == null ? null :
                                                                              new LinkedHashMap<>(simpleToolDefinition.unknownProperties);
     this.spaceScope = simpleToolDefinition.spaceScope;
+    this.alwaysAsk = simpleToolDefinition.alwaysAsk;
   }
 
   @Override
