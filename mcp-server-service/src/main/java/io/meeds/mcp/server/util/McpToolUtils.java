@@ -267,6 +267,13 @@ public class McpToolUtils {
    */
   public static final String        TOOL_CONTEXT_RUN_ID_PARAM                     = "runId";
 
+  /**
+   * Header of the internal client: the state, as the client's add-on wrote it,
+   * of what the call replaces when the client read it. It can only have the
+   * call refused.
+   */
+  public static final String        TOOL_CONTEXT_TARGET_STATE_PARAM               = "targetState";
+
   public static final String        TOOL_CONTEXT_ID                               = UUID.randomUUID().toString();
 
   public static final String        TOOL_READ_SCOPE                               = "mcp.tools.read";
@@ -1189,6 +1196,19 @@ public class McpToolUtils {
    */
   public static Long getCurrentRunId() {
     return getInternalIdHeader(TOOL_CONTEXT_RUN_ID_PARAM);
+  }
+
+  /**
+   * Resolves the state of what the current Tool call replaces, as the internal
+   * client read it, from the {@link #TOOL_CONTEXT_TARGET_STATE_PARAM} header
+   * of that client only ({@link #getInternalToolCallRequest()}). It can only
+   * make the call refused, when the target has another state by now.
+   *
+   * @return the state, or null when the call came with none
+   */
+  public static String getCurrentTargetState() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request == null ? null : StringUtils.trimToNull(request.getHeader(TOOL_CONTEXT_TARGET_STATE_PARAM));
   }
 
   /**

@@ -69,4 +69,22 @@ public interface McpToolCallPrecheck {
    */
   void check(String toolName, Map<String, Object> arguments, String username);
 
+  /**
+   * Checks, right before an approved or allowed call runs, that what it
+   * replaces is still what the internal client read before making it. Called
+   * only for a call that came with a state; nothing is checked by default.
+   *
+   * @param toolName      the MCP tool name
+   * @param arguments     the call arguments as the tool receives them, never
+   *                        null
+   * @param username      the user the call runs as
+   * @param expectedState the state the internal client sent with the call, as
+   *                        this precheck's add-on wrote it, never blank
+   * @throws IllegalArgumentException with the message the model reads, when
+   *           the target changed since
+   */
+  default void checkTargetUnchanged(String toolName, Map<String, Object> arguments, String username, String expectedState) {
+    // most tools replace nothing their caller read
+  }
+
 }

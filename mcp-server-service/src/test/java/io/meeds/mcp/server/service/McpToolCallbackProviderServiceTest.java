@@ -34,6 +34,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PAR
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_SPACE_SCOPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_TARGET_STATE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_USER_NAME_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,8 +52,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -73,7 +76,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.aop.framework.ProxyFactory;
@@ -91,6 +96,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.portal.config.UserACL;
 
 import ch.qos.logback.classic.Level;
@@ -100,6 +106,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 
+import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.Origin;
@@ -414,6 +421,95 @@ class McpToolCallbackProviderServiceTest {
     verify(mcpToolGrantService, never()).recordUse(any(), any());
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_GRANTED));
     verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A note changed while its card waited is not replaced once approved
+   * (EXO-98327): the comparison comes after the answer, on a database session
+   * restarted since, the model reads why, and the call is traced as outdated,
+   * never as started nor declined. Mutants: no comparison; compared before the
+   * card; the session kept; traced as an error.
+   */
+  @Test
+  void call_targetChangedWhileTheCardWaited_doesNotRun() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_TARGET_STATE_PARAM, "s1");
+    McpToolCallPrecheck precheck = changedTarget();
+    when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
+    ListAppender<ILoggingEvent> logged = captureLogs();
+
+    try (MockedStatic<RequestLifeCycle> lifeCycle = mockStatic(RequestLifeCycle.class)) {
+      UserToolOutdatedException e = assertThrows(UserToolOutdatedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+      assertEquals("Tool execution outdated. Read it again.", e.getMessage());
+      InOrder order = inOrder(mcpToolApprovalService, RequestLifeCycle.class, precheck);
+      order.verify(mcpToolApprovalService).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+      order.verify(lifeCycle, () -> RequestLifeCycle.restartTransaction());
+      order.verify(precheck).checkTargetUnchanged(TOOL_METHOD, Map.of("name", "Bob"), USERNAME, "s1");
+    } finally {
+      releaseLogs(logged);
+    }
+    assertEquals(List.of(Level.DEBUG), levels(logged));
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_OUTDATED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_DENIED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_ERROR));
+  }
+
+  /**
+   * A standing approval doesn't let a call replace what changed since either.
+   * Mutant: only a card's call compared.
+   */
+  @Test
+  void call_coveredByGrant_targetChanged_doesNotRun() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_TARGET_STATE_PARAM, "s1");
+    when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(McpToolGrant.builder()
+                                                                                       .id(7L)
+                                                                                       .ownerType(McpToolGrantOwnerType.USER)
+                                                                                       .build());
+    changedTarget();
+
+    try (MockedStatic<RequestLifeCycle> lifeCycle = mockStatic(RequestLifeCycle.class)) {
+      assertThrows(UserToolOutdatedException.class, () -> toolCallback.call(TOOL_INPUT));
+    }
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * An unchanged target, or a call that came with no state, runs as before; a
+   * state sent by any other client is not read.
+   */
+  @Test
+  void call_targetUnchangedOrNoState_runs() {// NOSONAR
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    McpToolCallPrecheck precheck = changedTarget();
+
+    try (MockedStatic<RequestLifeCycle> lifeCycle = mockStatic(RequestLifeCycle.class)) {
+      bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+      assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+      ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
+      bindRequest("forged-context-id", CONVERSATION_ID).addHeader(TOOL_CONTEXT_TARGET_STATE_PARAM, "s1");
+      assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+      verify(precheck, never()).checkTargetUnchanged(any(), any(), any(), any());
+      lifeCycle.verify(() -> RequestLifeCycle.restartTransaction(), never());
+
+      ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
+      bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_TARGET_STATE_PARAM, "s2");
+      assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+      verify(precheck).checkTargetUnchanged(any(), any(), any(), eq("s2"));
+    }
+  }
+
+  /**
+   * @return a precheck of the tool whose target is no longer in state « s1 »
+   */
+  private McpToolCallPrecheck changedTarget() {
+    McpToolCallPrecheck precheck = mock(McpToolCallPrecheck.class);
+    when(precheck.supports(TOOL_METHOD)).thenReturn(true);
+    lenient().doThrow(new IllegalArgumentException("Read it again."))
+             .when(precheck)
+             .checkTargetUnchanged(any(), any(), any(), eq("s1"));
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
+    return precheck;
   }
 
   /**

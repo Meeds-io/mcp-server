@@ -26,6 +26,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
+import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
 
 import lombok.extern.slf4j.Slf4j;
@@ -39,8 +40,17 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class McpToolPrecheckService {
 
+  /**
+   * The start of the answer of a call whose target changed after it was read
+   * (EXO-98327). It stays as it is: ai tells the ends of a call by it.
+   */
+  public static final String            OUTDATED_RESULT = "Tool execution outdated. ";
+
   private static final String           NOT_CHECKED   =
                                                     "Not executed: '%s' could not be checked before asking the user to approve it. Don't call it again in this turn: tell the user it could not be prepared.";
+
+  private static final String           NOT_COMPARED  =
+                                                    "Not executed: whether what '%s' replaces changed since it was read could not be checked. Don't call it again in this turn: tell the user nothing was changed.";
 
   private static final String           BAD_ARGUMENTS =
                                                     "Not executed: '%s' needs its arguments as a JSON object. Call it again that way.";
@@ -82,6 +92,42 @@ public class McpToolPrecheckService {
       } catch (RuntimeException e) {
         log.warn("Precheck '{}' failed on a call of tool '{}', the call is refused", precheck, toolName, e);
         throw new McpToolPrecheckRefusedException(NOT_CHECKED.formatted(toolName));
+      }
+    }
+  }
+
+  /**
+   * Checks, right before a call runs, that its target is still what its caller
+   * read (EXO-98327); a call that came with no state is let through.
+   *
+   * @param toolName      the MCP tool name
+   * @param arguments     the call arguments as the tool receives them, null
+   *                        when the call input isn't a JSON object
+   * @param username      the user the call runs as
+   * @param expectedState the state the internal client sent, null for none
+   * @throws UserToolOutdatedException when a precheck finds the target changed
+   * @throws McpToolPrecheckRefusedException when a precheck fails, or can't
+   *           read its arguments
+   */
+  public void checkTargetUnchanged(String toolName, Map<String, Object> arguments, String username, String expectedState) {
+    List<McpToolCallPrecheck> supporting = StringUtils.isBlank(expectedState) ? List.of() : getPrechecks(toolName);
+    if (supporting.isEmpty()) {
+      return;
+    }
+    if (arguments == null) {
+      throw new McpToolPrecheckRefusedException(BAD_ARGUMENTS.formatted(toolName));
+    }
+    for (McpToolCallPrecheck precheck : supporting) {
+      try {
+        precheck.checkTargetUnchanged(toolName, arguments, username, expectedState);
+      } catch (IllegalArgumentException e) {
+        throw new UserToolOutdatedException(OUTDATED_RESULT + StringUtils.defaultString(e.getMessage()));
+      } catch (RuntimeException e) {
+        log.warn("Precheck '{}' couldn't tell whether the target of a call of tool '{}' changed, the call is refused",
+                 precheck,
+                 toolName,
+                 e);
+        throw new McpToolPrecheckRefusedException(NOT_COMPARED.formatted(toolName));
       }
     }
   }
