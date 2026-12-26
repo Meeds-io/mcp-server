@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.service;
 
+import static io.meeds.mcp.server.util.McpToolUtils.EVENT_TOOL_UPDATED;
 import static io.meeds.mcp.server.util.McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID;
 import static io.meeds.mcp.server.util.McpToolUtils.MCP_SERVER_FEATURE;
 import static io.meeds.mcp.server.service.McpServerToolService.READ_SCOPE_AUTHORITY;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -151,6 +154,7 @@ class McpToolServerServiceTest {
 
     URL url = writeToolDefinitionsJson(tmp, List.of(t1, t2));
     mockContainerResources(url);
+    when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
 
     Map<String, SimpleToolDefinition> defs = mcpServerToolService.getToolDefinitions();
 
@@ -159,7 +163,7 @@ class McpToolServerServiceTest {
     assertEquals("Alpha", defs.get(ALPHA_TOOL).getDescription());
     assertTrue(defs.get(BETA_TOOL).isRequireApproval());
 
-    verify(settingService).set(any(), any(), any(), any());
+    verify(settingService).setIfAbsent(any(), any(), any(), any());
 
     assertFalse((boolean) ReflectionTestUtils.getField(mcpServerToolService, FORCE_REIMPORT_PARAM));
   }
@@ -169,12 +173,13 @@ class McpToolServerServiceTest {
   Path tmp) {
     ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
     mockContainerResources(writeToolDefinitionsJson(tmp, List.of(tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false))));
+    when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
 
     assertEquals(List.of(ALPHA_TOOL), List.copyOf(mcpServerToolService.getToolDefinitions().keySet()));
 
-    verify(settingService).remove(any(Context.class), argThat((Scope scope) -> isDefinitionsScope(scope)));
+    verify(settingService, never()).remove(any(Context.class), any(Scope.class));
     verifySwitchedOffFlagsKept();
-    verify(settingService).set(any(), argThat((Scope scope) -> isDefinitionsScope(scope)), any(), any());
+    verify(settingService).setIfAbsent(any(), argThat((Scope scope) -> isDefinitionsScope(scope)), any(), any());
   }
 
   @Test
@@ -194,6 +199,8 @@ class McpToolServerServiceTest {
     assertThrows(IllegalStateException.class, () -> mcpServerToolService.getToolDefinitions());
     verify(settingService, never()).remove(any(Context.class), any(Scope.class));
     verify(settingService, never()).set(any(), any(), any(), any());
+    verify(settingService, never()).setIfAbsent(any(), any(), any(), any());
+    verify(settingService, never()).replace(any(), any(), any(), any(), any());
 
     assertEquals("SavedDesc", mcpServerToolService.getToolDefinitions().get(ALPHA_TOOL).getDescription());
     verify(settingService, never()).remove(any(Context.class), any(Scope.class));
@@ -204,6 +211,7 @@ class McpToolServerServiceTest {
   Path tmp) {
     ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, true);
     mockContainerResources(writeToolDefinitionsJson(tmp, List.of(tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false))));
+    when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
 
     mcpServerToolService.getToolDefinitions();
 
@@ -216,10 +224,15 @@ class McpToolServerServiceTest {
     ReflectionTestUtils.setField(mcpServerToolService, FORCE_REIMPORT_PARAM, false);
     storeDefinitions("");
     mockContainerResources(writeToolDefinitionsJson(tmp, List.of(tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false))));
+    when(settingService.replace(any(), any(), any(), any(), any())).thenReturn(true);
 
     assertEquals("Alpha", mcpServerToolService.getToolDefinitions().get(ALPHA_TOOL).getDescription());
 
-    verify(settingService).remove(any(Context.class), argThat((Scope scope) -> isDefinitionsScope(scope)));
+    verify(settingService).replace(any(),
+                                   argThat((Scope scope) -> isDefinitionsScope(scope)),
+                                   any(),
+                                   argThat((SettingValue<?> expected) -> "".equals(expected.getValue())),
+                                   any());
     verifySwitchedOffFlagsKept();
   }
 
@@ -234,6 +247,8 @@ class McpToolServerServiceTest {
     assertThrows(IllegalStateException.class, () -> mcpServerToolService.getToolDefinitions());
     verify(settingService, never()).remove(any(Context.class), any(Scope.class));
     verify(settingService, never()).set(any(), any(), any(), any());
+    verify(settingService, never()).setIfAbsent(any(), any(), any(), any());
+    verify(settingService, never()).replace(any(), any(), any(), any(), any());
   }
 
   // every way the setting service removes settings: the whole scope, one key
@@ -281,6 +296,7 @@ class McpToolServerServiceTest {
 
     URL url = writeToolDefinitionsJson(tmp, List.of(parsed, other));
     mockContainerResources(url);
+    when(settingService.replace(any(), any(), any(), any(), any())).thenReturn(true);
 
     Map<String, SimpleToolDefinition> defs = mcpServerToolService.getToolDefinitions();
 
@@ -295,7 +311,7 @@ class McpToolServerServiceTest {
 
     assertEquals("Gamma", defs.get("gamma_tool").getDescription());
 
-    verify(settingService).set(any(), any(), any(), any());
+    verify(settingService).replace(any(), any(), any(), any(), any());
   }
 
   /**
@@ -367,16 +383,21 @@ class McpToolServerServiceTest {
                      { "name": "beta_tool", "description": "ShippedBeta", "future_tool_field": true, "input_schema": {} } ] }
         """, StandardCharsets.UTF_8);
     mockContainerResources(file.toUri().toURL());
+    when(settingService.replace(any(), any(), any(), any(), any())).thenReturn(true);
 
     Map<String, SimpleToolDefinition> defs = mcpServerToolService.getToolDefinitions();
     assertEquals(List.of(ALPHA_TOOL), List.copyOf(defs.keySet()));
+    ArgumentCaptor<SettingValue<?>> importedValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
+    verify(settingService).replace(any(), any(), any(), any(), importedValueCaptor.capture());
+    // the save reads what the start stored
+    storeDefinitions(importedValueCaptor.getValue().getValue().toString());
 
     mcpServerToolService.updateToolDefinition(ALPHA_TOOL, NEW_TITLE, NEW_DESCRIPTION, TYPE_OBJECT, false, false);
 
-    ArgumentCaptor<SettingValue<?>> settingValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
-    verify(settingService, times(3)).set(any(), any(), any(), settingValueCaptor.capture());
-    // the two whole-set saves, and the tool's disabled flag between them
-    for (SettingValue<?> persisted : settingValueCaptor.getAllValues().stream().filter(v -> !"false".equals(v.getValue())).toList()) {
+    ArgumentCaptor<SettingValue<?>> replacingValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
+    verify(settingService, times(2)).replace(any(), any(), any(), any(), replacingValueCaptor.capture());
+    // the whole set as saved at the build and at the edit
+    for (SettingValue<?> persisted : replacingValueCaptor.getAllValues()) {
       List<SimpleToolDefinition> tools = McpToolUtils.fromJsonStringBase64(persisted.getValue().toString()).tools();
       assertEquals(List.of(ALPHA_TOOL, BETA_TOOL), tools.stream().map(SimpleToolDefinition::getName).toList());
       SimpleToolDefinition beta = tools.get(1);
@@ -458,7 +479,7 @@ class McpToolServerServiceTest {
   @Test
   void isRequireApproval_usesSnakeCaseMethodNameLookup() {// NOSONAR
     SimpleToolDefinition tool = tool("my_tool", "desc", "{}", true, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of("my_tool", tool));
+    mcpServerToolService.setToolDefinitions(Map.of("my_tool", tool));
 
     assertFalse(mcpServerToolService.isRequireApproval(TOOL_NAME, authentication));
     when(authentication.getAuthorities()).thenAnswer(invocation -> Collections.singleton(new SimpleGrantedAuthority(WRITE_APPROVE_SCOPE_AUTHORITY)));
@@ -747,12 +768,13 @@ class McpToolServerServiceTest {
   @Test
   void updateToolDefinition_updatesFields_persistsBase64_andNotifiesListeners() { // NOSONAR
     SimpleToolDefinition existing = tool(ALPHA_TOOL, "Old", "{\"a\":1}", false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, existing));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, existing));
+    String storedBase64 = McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(existing)));
+    storeDefinitions(storedBase64);
+    when(settingService.replace(any(), any(), any(), any(), any())).thenReturn(true);
 
     ToolListener listener = mock(ToolListener.class);
     mcpServerToolService.addToolUpdateListener(listener);
-
-    ArgumentCaptor<SettingValue<?>> settingValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
 
     SimpleToolDefinition updated = (SimpleToolDefinition) mcpServerToolService.updateToolDefinition(ALPHA_TOOL,
                                                                                                     NEW_TITLE,
@@ -761,20 +783,29 @@ class McpToolServerServiceTest {
                                                                                                     true,
                                                                                                     true);
 
-    assertSame(existing, updated);
+    assertSame(updated, mcpServerToolService.getToolDefinitions().get(ALPHA_TOOL));
     assertEquals(NEW_TITLE, updated.title());
     assertEquals(NEW_DESCRIPTION, updated.description());
     assertEquals("{\"type\":\"object\",\"new\":true}", updated.inputSchema());
     assertTrue(updated.isRequireApproval());
     assertTrue(updated.isDisabled());
+    // the object handed out before the save isn't changed
+    assertEquals("Old", existing.getDescription());
+    assertFalse(existing.isRequireApproval());
 
-    verify(settingService, times(2)).set(any(), any(), any(), settingValueCaptor.capture());
-    // the disabled flag is stored first, then the whole set
-    assertEquals("true", settingValueCaptor.getAllValues().get(0).getValue());
-    Object persistedValue = settingValueCaptor.getAllValues().get(1).getValue();
-    assertNotNull(persistedValue);
+    ArgumentCaptor<SettingValue<?>> flagCaptor = ArgumentCaptor.forClass(SettingValue.class);
+    ArgumentCaptor<SettingValue<?>> expectedValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
+    ArgumentCaptor<SettingValue<?>> persistedValueCaptor = ArgumentCaptor.forClass(SettingValue.class);
+    // the disabled flag is stored first, then the whole set, over the value read
+    InOrder order = inOrder(settingService);
+    order.verify(settingService).set(any(), any(), eq(ALPHA_TOOL), flagCaptor.capture());
+    order.verify(settingService)
+         .replace(any(), any(), any(), expectedValueCaptor.capture(), persistedValueCaptor.capture());
+    assertEquals("true", flagCaptor.getValue().getValue());
+    assertEquals(storedBase64, expectedValueCaptor.getValue().getValue());
+    verify(settingService, never()).set(any(), argThat((Scope scope) -> isDefinitionsScope(scope)), any(), any());
 
-    ToolDefinitionMethods decoded = McpToolUtils.fromJsonStringBase64(persistedValue.toString());
+    ToolDefinitionMethods decoded = McpToolUtils.fromJsonStringBase64(persistedValueCaptor.getValue().getValue().toString());
     assertNotNull(decoded);
     assertEquals(1, decoded.tools().size());
     assertEquals(ALPHA_TOOL, decoded.tools().get(0).getName());
@@ -783,6 +814,7 @@ class McpToolServerServiceTest {
     assertTrue(decoded.tools().get(0).isDisabled());
 
     verify(listener).handleToolUpdate(ALPHA_TOOL);
+    verify(listenerService).broadcast(EVENT_TOOL_UPDATED, ALPHA_TOOL, updated);
   }
 
   @SneakyThrows
@@ -935,7 +967,7 @@ class McpToolServerServiceTest {
   @DisplayName("A switch-off stored by another node refuses the tool although this node's definition says enabled, and lists it nowhere")
   void aSwitchOffStoredByAnotherNodeRefusesTheTool() {
     SimpleToolDefinition toolDefinition = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, toolDefinition));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, toolDefinition));
     Authentication client = bearerWithAuthorities("some-external-client", READ_SCOPE_AUTHORITY, WRITE_SCOPE_AUTHORITY);
     assertTrue(mcpServerToolService.isAllowedTool(toolDefinition, client));
     assertTrue(mcpServerToolService.getDisabledToolNames().isEmpty());
@@ -952,7 +984,7 @@ class McpToolServerServiceTest {
   @DisplayName("A switch-on stored by another node allows the tool although this node's definition says switched off")
   void aSwitchOnStoredByAnotherNodeAllowsTheTool() {
     SimpleToolDefinition toolDefinition = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, true);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, toolDefinition));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, toolDefinition));
     Authentication client = bearerWithAuthorities("some-external-client", READ_SCOPE_AUTHORITY);
 
     storedDisabledFlags(Map.of(ALPHA_TOOL, SettingValue.create("false")));
@@ -966,7 +998,7 @@ class McpToolServerServiceTest {
   void aToolWithNoStoredFlagTakesItsDefinitionValue() {
     SimpleToolDefinition switchedOff = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, true);
     SimpleToolDefinition enabled = tool(BETA_TOOL, "Beta", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, switchedOff, BETA_TOOL, enabled));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, switchedOff, BETA_TOOL, enabled));
     Authentication client = bearerWithAuthorities("some-external-client", READ_SCOPE_AUTHORITY);
 
     assertFalse(mcpServerToolService.isAllowedTool(switchedOff, client));
@@ -978,7 +1010,7 @@ class McpToolServerServiceTest {
   @DisplayName("A flag that cannot be read counts as switched off")
   void aFlagThatCannotBeReadCountsAsSwitchedOff() {
     SimpleToolDefinition toolDefinition = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, toolDefinition));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, toolDefinition));
     Authentication client = bearerWithAuthorities("some-external-client", READ_SCOPE_AUTHORITY);
     when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenThrow(new RuntimeException("store down"));
 
@@ -990,7 +1022,7 @@ class McpToolServerServiceTest {
   @DisplayName("Flags that cannot be read make the strict read fail rather than list every tool as switched off")
   void flagsThatCannotBeReadMakeTheStrictReadFail() {
     SimpleToolDefinition toolDefinition = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, toolDefinition));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, toolDefinition));
     when(settingService.getSettingsByContextAndScope(any(), any(), any(), any())).thenThrow(new RuntimeException("store down"));
 
     assertThrows(IllegalStateException.class, () -> mcpServerToolService.readDisabledToolNames());
@@ -1001,7 +1033,7 @@ class McpToolServerServiceTest {
   void theStrictReadListsTheStoredSwitchOffs() {
     SimpleToolDefinition switchedOff = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, true);
     SimpleToolDefinition enabled = tool(BETA_TOOL, "Beta", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, switchedOff, BETA_TOOL, enabled));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, switchedOff, BETA_TOOL, enabled));
 
     storedDisabledFlags(Map.of(BETA_TOOL, SettingValue.create("true"), ALPHA_TOOL, SettingValue.create("false")));
 
@@ -1019,11 +1051,12 @@ class McpToolServerServiceTest {
   @DisplayName("A listener registered first is notified before the others, whatever the registration order")
   void aListenerRegisteredFirstIsNotifiedFirst() {
     SimpleToolDefinition existing = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, existing));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, existing));
     List<String> notified = new ArrayList<>();
     mcpServerToolService.addToolUpdateListener(n -> notified.add("other"));
     mcpServerToolService.addToolUpdateListenerFirst(n -> notified.add("first"));
 
+    when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
     mcpServerToolService.updateToolDefinition(ALPHA_TOOL, "Alpha", "Desc", TYPE_OBJECT, false, true);
 
     assertEquals(List.of("first", "other"), notified);
@@ -1033,7 +1066,7 @@ class McpToolServerServiceTest {
   @DisplayName("A listener registered while the listeners are being notified does not fail the update")
   void aListenerRegisteredDuringANotificationDoesNotFailTheUpdate() {
     SimpleToolDefinition existing = tool(ALPHA_TOOL, "Alpha", TYPE_OBJECT, false, false);
-    ReflectionTestUtils.setField(mcpServerToolService, "toolDefinitions", Map.of(ALPHA_TOOL, existing));
+    mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, existing));
     List<String> notified = new ArrayList<>();
     // the first tools/list on a node registers its listener at any time,
     // here while an update notifies the listeners already registered
@@ -1042,6 +1075,7 @@ class McpToolServerServiceTest {
       mcpServerToolService.addToolUpdateListenerFirst(m -> notified.add("late"));
     });
 
+    when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
     mcpServerToolService.updateToolDefinition(ALPHA_TOOL, "Alpha", "Desc", TYPE_OBJECT, false, true);
 
     assertEquals(List.of("other"), notified);

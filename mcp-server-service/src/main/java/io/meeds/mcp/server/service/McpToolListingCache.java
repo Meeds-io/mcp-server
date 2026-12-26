@@ -37,9 +37,13 @@ import reactor.core.publisher.Mono;
  * administrator switched off.
  * <p>
  * The cached entry is built on the scope check alone and never asks the
- * switched-off flag, so it holds no state that another node can change: a tool
- * switched off or on anywhere is listed or dropped at the very next read,
- * whatever this cache holds. The flag is asked once per listing.
+ * switched-off flag: a tool switched off or on anywhere is listed or dropped at
+ * the very next read, whatever this cache holds. The flag is asked once per
+ * listing, before the cached answer is read: asking it brings this server's
+ * tool definitions up to date with the stored ones, and a changed definition
+ * drops the cached answers, so that the same listing is built from it. They
+ * are dropped again once the MCP server has registered the changed tool, since
+ * an answer built during the registration may hold the former one.
  * <p>
  * The key holds the scopes and not the caller, on an invariant this cache
  * depends on: the door ({@code McpServerOauthOpaqueTokenIntrospector}) has
@@ -75,6 +79,8 @@ public class McpToolListingCache {
    * @return the tools the caller's scopes allow, but the ones switched off
    */
   public Mono<McpSchema.ListToolsResult> list(Authentication authentication) {
+    // Before the cached answer is read, see the class documentation
+    Set<String> switchedOff = toolService.getDisabledToolNames();
     List<String> key = authentication.getAuthorities()
                                      .stream()
                                      .map(GrantedAuthority::getAuthority)
@@ -88,7 +94,7 @@ public class McpToolListingCache {
                                       .filter(t -> toolService.isScopeAllowedTool(t.name(), authentication))
                                       .toList();
       return Mono.just(McpSchema.ListToolsResult.builder(tools).build());
-    }).map(this::withoutSwitchedOffTools);
+    }).map(result -> withoutSwitchedOffTools(result, switchedOff));
   }
 
   /**
@@ -99,8 +105,7 @@ public class McpToolListingCache {
     cache.clear();
   }
 
-  private McpSchema.ListToolsResult withoutSwitchedOffTools(McpSchema.ListToolsResult result) {
-    Set<String> switchedOff = toolService.getDisabledToolNames();
+  private McpSchema.ListToolsResult withoutSwitchedOffTools(McpSchema.ListToolsResult result, Set<String> switchedOff) {
     return McpSchema.ListToolsResult.builder(result.tools()
                                                    .stream()
                                                    .filter(t -> !switchedOff.contains(t.name()))
