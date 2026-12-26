@@ -33,6 +33,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,10 +113,12 @@ class ActivityMcpToolMentionScopeTest {
 
   @BeforeEach
   void setUp() {
-    for (String login : new String[] { "mary", "paul", "john", "sam" }) {
+    for (String login : new String[] { "mary", "paul", "john", "John", "sam" }) {
       Identity identity = mock(Identity.class);
       when(identity.isEnable()).thenReturn(true);
+      when(identity.getId()).thenReturn(login.toLowerCase() + "Id");
       when(mentionIdentityManager.getOrCreateUserIdentity(login)).thenReturn(identity);
+      when(identityManager.getOrCreateUserIdentity(login)).thenReturn(identity);
     }
     ReflectionTestUtils.setField(MentionUtils.class, "identityManager", mentionIdentityManager);
     ReflectionTestUtils.setField(tool, "activityManager", activityManager);
@@ -276,17 +279,25 @@ class ActivityMcpToolMentionScopeTest {
   }
 
   /**
-   * In a call limited to a space, a post edit is refused for an outsider the
-   * stored text names while Social saved no mention of them, and nothing is
-   * updated.
-   * Mutant: the stored text alone telling who is already mentioned.
+   * In a call limited to a space, a post or comment edit is refused for an
+   * outsider the stored text only links to, even when Social counts them among
+   * the people the post mentions, as it does for a mention in its comments;
+   * nothing is updated.
+   * Mutants: the text as read, or the people Social saved, telling who is
+   * already mentioned.
    */
   @Test
-  void aPostEditOfACallLimitedToASpaceIsRefusedForAnOutsiderOnlyNamed() {
+  void anEditOfACallLimitedToASpaceIsRefusedForAnOutsiderOnlyLinked() {
+    ExoSocialActivity comment = storedComment();
+    for (ExoSocialActivity stored : List.of(activity, comment)) {
+      when(stored.getTitle()).thenReturn("<p>Hello " + profileLink("john") + "</p>");
+      when(stored.getMentionedIds()).thenReturn(new String[] { "johnId" });
+    }
+    when(activityManager.getMentionedUsernames(any())).thenReturn(Set.of("mary"));
     scopeSpaceId = SCOPE_SPACE_ID;
-    when(activity.getTitle()).thenReturn("<p>Hello @john</p>");
 
     assertThrows(IllegalAccessException.class, () -> tool.updateActivity(ACTIVITY_ID, "Hello @john typo fixed", null));
+    assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Hello " + profileLink("john")));
 
     verify(activityManager, never()).updateActivity(any(), anyBoolean());
   }
@@ -427,42 +438,33 @@ class ActivityMcpToolMentionScopeTest {
 
   /**
    * An edit of a call limited to a space may keep the mention of an outsider
-   * the stored text already names, and adds none: a second outsider is
-   * refused, and so is one whose link is in the stored text while Social
-   * saved no mention of them, or who is only mentioned in the comments.
-   * Mutants: either half of the « already mentioned » test removed, the
-   * stored text read from the call.
+   * the stored text holds, by any name the platform finds them with and whether
+   * or not Social still counts them as mentioned, and adds none: a second
+   * outsider is refused, even one Social counts as mentioned. The mentions of
+   * the post aren't those of the comment.
+   * Mutants: the check done on every mention, the names compared, the people
+   * Social saved read, the mentions read for another activity.
    */
   @Test
   void anEditOfACallLimitedToASpaceKeepsAnOutsiderAlreadyMentioned() throws Exception {
-    ExoSocialActivity comment = mock(ExoSocialActivity.class);
-    when(comment.getParentId()).thenReturn(String.valueOf(ACTIVITY_ID));
-    when(activityManager.getActivity("40")).thenReturn(comment);
-    for (String login : new String[] { "john", "sam" }) {
-      Identity identity = mock(Identity.class);
-      when(identity.getId()).thenReturn(login + "Id");
-      when(identityManager.getOrCreateUserIdentity(login)).thenReturn(identity);
-    }
+    ExoSocialActivity comment = storedComment();
+    when(activity.getMentionedIds()).thenReturn(new String[] { "samId" });
+    when(activityManager.getMentionedUsernames(String.valueOf(ACTIVITY_ID))).thenReturn(Set.of("john"));
     scopeSpaceId = SCOPE_SPACE_ID;
 
-    for (ExoSocialActivity stored : List.of(activity, comment)) {
-      when(stored.getTitle()).thenReturn("<p>Ask " + profileLink("john") + "</p>");
-      when(stored.getMentionedIds()).thenReturn(new String[] { "johnId", "samId" });
-    }
     updateActivityIgnoringTheAnswer("Now ask @john");
-    updateCommentIgnoringTheAnswer(40L, "Now ask " + profileLink("john"));
-    verify(activityManager, times(1)).updateActivity(activity, true);
-    verify(activityManager, times(1)).updateActivity(comment, true);
-
+    updateActivityIgnoringTheAnswer("Now ask @John");
+    verify(activityManager, times(2)).updateActivity(activity, true);
     assertThrows(IllegalAccessException.class, () -> tool.updateActivity(ACTIVITY_ID, "Ask @john and @sam", null));
-    assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Ask @john and " + profileLink("sam")));
-
-    when(activity.getMentionedIds()).thenReturn(new String[] { "samId" });
-    when(comment.getMentionedIds()).thenReturn(null);
-    assertThrows(IllegalAccessException.class, () -> tool.updateActivity(ACTIVITY_ID, "Now ask @john", null));
     assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Now ask @john"));
-    verify(activityManager, times(1)).updateActivity(activity, true);
+    verify(activityManager, never()).updateActivity(comment, true);
+
+    when(activityManager.getMentionedUsernames("40")).thenReturn(Set.of("john"));
+    updateCommentIgnoringTheAnswer(40L, "Now ask " + profileLink("john"));
     verify(activityManager, times(1)).updateActivity(comment, true);
+    assertThrows(IllegalAccessException.class, () -> tool.updateComment(40L, "Ask @john and " + profileLink("sam")));
+    verify(activityManager, times(1)).updateActivity(comment, true);
+    verify(activityManager, times(2)).updateActivity(activity, true);
   }
 
   /**
@@ -472,15 +474,12 @@ class ActivityMcpToolMentionScopeTest {
    */
   @Test
   void theTextOfACommentBeforeItsEditKeepsItsMentions() throws Exception {
-    Identity john = mock(Identity.class);
-    when(john.getId()).thenReturn("johnId");
-    when(identityManager.getOrCreateUserIdentity("john")).thenReturn(john);
     ExoSocialActivity comment = new ExoSocialActivityImpl();
     comment.setId("comment40");
     comment.setParentId(String.valueOf(ACTIVITY_ID));
     comment.setTitle("<p>Ask " + profileLink("john") + "</p>");
-    comment.setMentionedIds(new String[] { "johnId" });
     when(activityManager.getActivity("40")).thenReturn(comment);
+    when(activityManager.getMentionedUsernames("40")).thenReturn(Set.of("john"));
     when(activityManager.isActivityEditable(eq(comment), any())).thenReturn(true);
 
     updateCommentIgnoringTheAnswer(40L, "Now ask @john");
@@ -504,13 +503,14 @@ class ActivityMcpToolMentionScopeTest {
 
   /**
    * A change of date alone puts no mention in a stored text it didn't have:
-   * neither the link of a user Social saved no mention of, nor a link of an
-   * unknown role whose name is a login.
-   * Mutants: the links turned back whoever is mentioned, any role accepted.
+   * neither the link of a user the stored text doesn't mention, nor the one of a
+   * user who doesn't exist, nor a link of an unknown role whose name is a login.
+   * Mutants: the links turned back whoever is mentioned, any role accepted, an
+   * unknown user not handled.
    */
   @Test
   void aChangeOfDateAddsNoMention() {
-    String stored = "<p>" + profileLink("john")
+    String stored = "<p>" + profileLink("john") + profileLink("ghost")
         + " <a class=\"user-suggester\" data-role=\"john x\" data-identity-id=\"1\">Y</a></p>";
     when(activity.getTitle()).thenReturn(stored);
     when(activity.getPublicationStartTime()).thenReturn(1L);
@@ -524,6 +524,16 @@ class ActivityMcpToolMentionScopeTest {
 
     verify(activityManager).updateActivity(activity, true);
     verify(activity).setTitle(stored);
+  }
+
+  /**
+   * @return a comment of the test activity, found under the identifier 40
+   */
+  private ExoSocialActivity storedComment() {
+    ExoSocialActivity comment = mock(ExoSocialActivity.class);
+    when(comment.getParentId()).thenReturn(String.valueOf(ACTIVITY_ID));
+    when(activityManager.getActivity("40")).thenReturn(comment);
+    return comment;
   }
 
   /**
