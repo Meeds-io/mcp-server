@@ -207,6 +207,22 @@ public class McpServerToolService {
   }
 
   /**
+   * Tells whether a tool may change something: any tool but one whose
+   * definition says it only reads and asks for no approval. A tool that is
+   * unknown, or that doesn't say, is answered as one that writes.
+   *
+   * @param methodName the tool's Java method name
+   * @return false only when the tool is known to read
+   */
+  public boolean isWriteTool(String methodName) {
+    SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(methodName);
+    return toolDefinition == null
+           || toolDefinition.isRequireApproval()
+           || toolDefinition.getAnnotations() == null
+           || !Boolean.TRUE.equals(toolDefinition.getAnnotations().readOnlyHint());
+  }
+
+  /**
    * Tells whether the caller's token carries the scope under which the user is
    * asked to approve write tools.
    *

@@ -33,6 +33,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
 import static io.meeds.mcp.server.util.McpToolUtils.isCurrentCallRetry;
+import static io.meeds.mcp.server.util.McpToolUtils.isEveryWriteAsked;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpToolUtils.toCamelCase;
 import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
@@ -371,7 +372,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         String receivedInput = toolInput;
         toolInput = enforceSpaceScope(toolName, toolInput, actingIdentity);
         executionBuilder.toolInput(toolInput);
-        boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName);
+        // a turn the user started by tapping a choice the assistant wrote: each
+        // of its writes asks, as an "always ask" tool does
+        boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName)
+                            || (isEveryWriteAsked() && mcpServerToolService.isWriteTool(toolMethod.getName()));
         if (alwaysAsk && !mcpServerToolService.hasApprovalScope(authentication)) {
           // An "always ask" tool means what it says for every caller: one that
           // can't show a card (a plain write token, as external MCP clients

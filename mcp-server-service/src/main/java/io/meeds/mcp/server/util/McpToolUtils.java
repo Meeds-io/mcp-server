@@ -276,6 +276,14 @@ public class McpToolUtils {
    */
   public static final String        TOOL_CONTEXT_TARGET_STATE_PARAM               = "targetState";
 
+  /**
+   * Header of the internal client: {@code true} when the user started the turn
+   * by tapping a choice the assistant wrote, so that every call of the turn
+   * that changes something asks for their approval. It can only make the
+   * approval gate stricter.
+   */
+  public static final String        TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM           = "everyWriteAsks";
+
   public static final String        TOOL_CONTEXT_ID                               = UUID.randomUUID().toString();
 
   public static final String        TOOL_READ_SCOPE                               = "mcp.tools.read";
@@ -1158,6 +1166,19 @@ public class McpToolUtils {
   public static boolean isCurrentCallRetry() {
     HttpServletRequest request = getInternalToolCallRequest();
     return request != null && StringUtils.isNotBlank(request.getHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM));
+  }
+
+  /**
+   * Tells whether every write of the turn the current Tool call belongs to
+   * must be approved on a card, from the
+   * {@link #TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM} header of the internal client
+   * only ({@link #getInternalToolCallRequest()}).
+   *
+   * @return true when the internal client asked for it
+   */
+  public static boolean isEveryWriteAsked() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request != null && Boolean.parseBoolean(StringUtils.trim(request.getHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM)));
   }
 
   /**
