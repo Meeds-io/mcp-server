@@ -118,6 +118,7 @@ import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.UserToolRequestType;
 import io.meeds.mcp.server.model.ActingIdentity;
+import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
@@ -2913,6 +2914,219 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * The call of an approved proposal runs without a card, for an "always ask"
+   * tool too, and is traced as granted under no stored grant, with who approved
+   * it; no standing approval is looked for, nor counted as used when one covers
+   * the call too. Mutants: the approval not looked for when the tool always
+   * asks; the card asked although it was taken; the step not traced as granted.
+   *
+   * @param alwaysAsk whether the tool always asks
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  void call_approvedProposal_runsWithoutCardWhateverTheTool(boolean alwaysAsk) {// NOSONAR
+    bindApprovedProposal();
+    when(mcpServerToolService.isAlwaysAsk(TOOL_METHOD)).thenReturn(alwaysAsk);
+    lenient().when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any()))
+             .thenReturn(McpToolGrant.builder().id(7L).ownerType(McpToolGrantOwnerType.USER).build());
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenReturn(true);
+
+    assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+
+    verifyNoCard();
+    verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+    verify(mcpToolGrantService, never()).recordUse(any(), any());
+    UserToolExecution last = traces().getLast();
+    assertEquals(UserToolRequestType.TOOL_EXECUTION_FINISHED, last.getToolExecutionType());
+    assertEquals("mary", last.getApprovedBy());
+    assertEquals(42L, last.getProposalId());
+    assertNull(last.getGrantId());
+    assertEquals(McpToolGrantOwnerType.USER.name(), last.getGrantOwnerType());
+    verify(mcpToolApprovalService).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_GRANTED));
+  }
+
+  /**
+   * The approval is looked for with the call as the server resolved it, and
+   * the arguments as they were received, not completed with the space the call
+   * is limited to, which the tool still runs with: a read that asks for
+   * approval, since no write is completed. Mutant: the completed arguments
+   * given.
+   */
+  @Test
+  void call_approvedProposalLimitedToASpace_isComparedAsReceived() {// NOSONAR
+    SimpleToolDefinition read = new SimpleToolDefinition(TOOL_METHOD,
+                                                          "Greet",
+                                                          "Greets someone",
+                                                          "{}",
+                                                          true,
+                                                          false,
+                                                          new ToolAnnotations("Greet", true, false, true, false, null));
+    read.setSpaceScope(new SpaceScopeDeclaration("name", "use_scope", null, null, false, null, null, false, null, null));
+    when(mcpServerToolService.getToolDefinitionByMethodName(TOOL_METHOD)).thenReturn(read);
+    MockHttpServletRequest request = bindApprovedProposal();
+    addIdentityHeaders(request, USERNAME, "USER", USERNAME, null, USERNAME, "[\"eva\"]", "PROPOSAL", "eva");
+    request.addHeader(TOOL_CONTEXT_SPACE_SCOPE_PARAM, "12");
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenReturn(true);
+
+    String output = toolCallback.call("{}");
+
+    assertTrue(output.contains("Hello 12"), output);
+    verify(mcpToolGrantService).takeApprovedCall(new McpToolApprovedCallRequest(USERNAME,
+                                                                               TOOL_METHOD,
+                                                                               "{}",
+                                                                               "eva",
+                                                                               CONVERSATION_ID,
+                                                                               "proposal:42",
+                                                                               42L),
+                                                 false);
+    verifyNoCard();
+  }
+
+  /**
+   * A proposal's call nobody approved is asked on its card, which offers no
+   * "Always allow" for an "always ask" tool, and a « no » stops it. Mutants:
+   * the answer of the store ignored; a standing approval used instead.
+   */
+  @Test
+  void call_proposalNotApproved_alwaysAskToolStillAsks() {// NOSONAR
+    bindApprovedProposal();
+    when(mcpServerToolService.isAlwaysAsk(TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    lenient().when(mcpToolGrantService.isGrantStoreAvailable()).thenReturn(true);
+    lenient().when(mcpToolGrantService.allowsStandingApproval(any(), any())).thenReturn(true);
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService).takeApprovedCall(any(), eq(false));
+    verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+    verify(mcpToolApprovalService).requestApproval(any(), any(), any(), any(), any(), any(), any(), eq(false), eq(null));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * The call of a proposal sent again while it runs is refused, with no card
+   * a page could answer. Mutant: the card asked.
+   */
+  @Test
+  void call_approvedProposalSentTwice_isRefusedWithoutACard() {// NOSONAR
+    bindApprovedProposal();
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenThrow(new UserToolRefusedException("already started"));
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verifyNoCard();
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * A chat call, which names no proposal, is never looked up as approved, even
+   * when it announces the turn of one. Mutant: the turn alone enough.
+   */
+  @Test
+  void call_chatCallAnnouncingAProposalsTurn_isNotLookedUp() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_TURN_ID_PARAM, "proposal:42");
+    lenient().when(mcpToolGrantService.takeApprovedCall(any(), anyBoolean())).thenReturn(true);
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService, never()).takeApprovedCall(any(), anyBoolean());
+  }
+
+  /**
+   * An outside app sending every header of an approved proposal is never
+   * looked up as approved: its call is refused as before. Mutant: the headers
+   * read without the internal client's check.
+   */
+  @Test
+  void call_approvedProposalHeadersOfAnOutsideApp_areNotLookedUp() {// NOSONAR
+    MockHttpServletRequest request = bindRequest("forged-context-id", CONVERSATION_ID);
+    addApprovalHeaders(request);
+    request.addHeader(TOOL_CONTEXT_TURN_ID_PARAM, "proposal:42");
+    lenient().when(mcpToolGrantService.takeApprovedCall(any(), anyBoolean())).thenReturn(true);
+
+    assertThrows(IllegalStateException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService, never()).takeApprovedCall(any(), anyBoolean());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * An agent account's call is never looked up as approved: it runs under its
+   * own grants only. Mutant: the actor's check removed.
+   */
+  @Test
+  void call_agentAccountsProposal_isNotLookedUp() {// NOSONAR
+    bindAgentAccount();
+    MockHttpServletRequest request = bindApprovedProposal();
+    addAgentAccountHeaders(request);
+    lenient().when(mcpToolGrantService.takeApprovedCall(any(), anyBoolean())).thenReturn(true);
+
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService, never()).takeApprovedCall(any(), anyBoolean());
+  }
+
+  /**
+   * The retry mark of the call reaches the decision, which refuses it. Mutant:
+   * the mark not passed.
+   */
+  @Test
+  void call_approvedProposalOfARetriedAnswer_passesTheRetry() {// NOSONAR
+    bindApprovedProposal().addHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM, "12");
+    answerCard(false);
+
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService).takeApprovedCall(any(), eq(true));
+  }
+
+  /**
+   * An approved call is still refused when its answer was stopped, or when its
+   * tool was switched off or set to « Never » since. Mutant: the approved call
+   * run before these checks.
+   *
+   * @param refusal what happened since the approval
+   */
+  @ParameterizedTest
+  @ValueSource(strings = { "stopped", "switchedOff", "never" })
+  void call_approvedProposal_isStillRefusedByTheLaterChecks(String refusal) {// NOSONAR
+    bindApprovedProposal();
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenAnswer(invocation -> {
+      switch (refusal) {
+      case "stopped" -> doThrow(new UserToolStoppedException("stopped")).when(mcpToolApprovalService).checkNotStopped(any(), any(), any());
+      case "switchedOff" -> when(mcpServerToolService.isAllowedTool(eq(TOOL_METHOD), any())).thenReturn(false);
+      default -> when(mcpServerToolService.readNeverToolNames(USERNAME)).thenReturn(Set.of(TOOL_METHOD));
+      }
+      return true;
+    });
+
+    assertThrows(Exception.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolGrantService).takeApprovedCall(any(), eq(false));
+    verifyNoCard();
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
+   * Nor does an approved call replace what changed since. Mutant: an approved
+   * call not compared.
+   */
+  @Test
+  void call_approvedProposal_targetChanged_doesNotRun() {// NOSONAR
+    bindApprovedProposal().addHeader(TOOL_CONTEXT_TARGET_STATE_PARAM, "s1");
+    when(mcpToolGrantService.takeApprovedCall(any(), eq(false))).thenReturn(true);
+    changedTarget();
+
+    try (MockedStatic<RequestLifeCycle> lifeCycle = mockStatic(RequestLifeCycle.class)) {
+      assertThrows(UserToolOutdatedException.class, () -> toolCallback.call(TOOL_INPUT));
+    }
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
    * A card kept for later, or left unanswered, names no approver, whatever the
    * headers say.
    */
@@ -2970,6 +3184,26 @@ class McpToolCallbackProviderServiceTest {
     assertNull(last.getApprovedBy());
     assertNull(last.getProposalId());
     assertNull(last.getRunId());
+  }
+
+  /**
+   * Binds the internal client's call of the approved proposal 42, on that
+   * proposal's turn, approved by somebody else than the user of the call.
+   *
+   * @return the bound request, to add headers to
+   */
+  private static MockHttpServletRequest bindApprovedProposal() {
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID);
+    addApprovalHeaders(request);
+    request.addHeader(TOOL_CONTEXT_TURN_ID_PARAM, "proposal:42");
+    return request;
+  }
+
+  /**
+   * Checks that no card was shown.
+   */
+  private void verifyNoCard() {
+    verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
   }
 
   /**

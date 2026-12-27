@@ -731,6 +731,28 @@ public class McpServerUtils {
   }
 
   /**
+   * Gives the arguments a call is approved and run with, for the client that
+   * compares them: without {@link #FIELDS_ARGUMENT} when the server added it to
+   * the tool, which its listed schema then declares and its own doesn't. A tool
+   * declaring that argument itself keeps it.
+   *
+   * @param listedSchema the input schema clients list, may be {@code null}
+   * @param ownSchema    the input schema of the tool's definition, may be
+   *                       {@code null}
+   * @param arguments    the call arguments, may be {@code null}
+   * @return the arguments, the same instance when nothing is removed
+   */
+  public static Map<String, Object> withoutAddedFieldsArgument(Map<String, Object> listedSchema,
+                                                               Map<String, Object> ownSchema,
+                                                               Map<String, Object> arguments) {
+    boolean added = listedSchema != null
+                    && ownSchema != null
+                    && declaresProperty(listedSchema, FIELDS_ARGUMENT)
+                    && !declaresProperty(ownSchema, FIELDS_ARGUMENT);
+    return added ? withoutFieldsArgument(arguments) : arguments;
+  }
+
+  /**
    * @param arguments the call arguments, may be {@code null}
    * @return the arguments without {@link #FIELDS_ARGUMENT}, the same instance
    *         when they don't carry it
