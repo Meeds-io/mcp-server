@@ -84,6 +84,23 @@ class McpServerUtilsTest {
   private static final JsonMapper JSON_MAPPER   = JsonMapper.builder().build();
 
   /**
+   * The {@code fields} argument is removed only where the server added it: the
+   * listed schema declares it, the tool's own doesn't. Mutants: each of the
+   * two conditions removed.
+   */
+  @Test
+  void withoutAddedFieldsArgument_removesOnlyWhatTheServerAdded() {// NOSONAR
+    Map<String, Object> with = Map.of("properties", Map.of("fields", Map.of("type", "string")));
+    Map<String, Object> without = Map.of("properties", Map.of());
+    Map<String, Object> arguments = Map.of("id", 1, "fields", "id");
+
+    assertEquals(Map.of("id", 1), McpServerUtils.withoutAddedFieldsArgument(with, without, arguments));
+    assertSame(arguments, McpServerUtils.withoutAddedFieldsArgument(with, with, arguments));
+    assertSame(arguments, McpServerUtils.withoutAddedFieldsArgument(without, without, arguments));
+    assertSame(arguments, McpServerUtils.withoutAddedFieldsArgument(null, without, arguments));
+  }
+
+  /**
    * A tool that declares no {@code fields} argument is listed with an optional
    * string one, described with the keys of its items in the order its results
    * carry them, and keeps its own properties and required ones.

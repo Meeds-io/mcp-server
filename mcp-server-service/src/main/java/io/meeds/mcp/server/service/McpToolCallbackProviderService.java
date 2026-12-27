@@ -77,9 +77,11 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 
 import io.meeds.common.ContainerTransactional;
+import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.PrincipalKind;
 import io.meeds.mcp.server.constant.UserToolRequestType;
 import io.meeds.mcp.server.model.ActingIdentity;
+import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
@@ -325,9 +327,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * Runs one tool call as the user: the acting identity check, the scope
      * check, the space scope check of a call limited to one space (which may
      * fill the space argument the tool then runs with), the add-ons' prechecks
-     * of the call, then for an approval-gated or "always ask" tool the standing
-     * approval or the card, then the tool itself, each step traced to the
-     * user's chat with who acted, for whom and through which agents.
+     * of the call, then for an approval-gated or "always ask" tool the approval
+     * already given to this call, the standing approval or the card, then the
+     * tool itself, each step traced to the user's chat with who acted, for whom
+     * and through which agents.
      * <p>
      * The bound ACL identity is the acting identity's subject, and nothing
      * else: the call is refused, traced as an error, when the identity the
@@ -354,8 +357,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    .toolName(toolMethod.getName())
                                                                    .startTime(System.currentTimeMillis())
                                                                    .agentNameId(getCurrentAgentNameId())
-                                                                   // told by the trace only: neither
-                                                                   // lets the call run
+                                                                   // neither lets the call run by
+                                                                   // itself
                                                                    .proposalId(getCurrentProposalId())
                                                                    .runId(getCurrentRunId())
                                                                    .toolInput(toolInput);
@@ -365,6 +368,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         checkAllowed(authentication);
         checkNotNever(userIdentity.getUserId());
         String toolName = toSnakeCase(toolMethod.getName());
+        String receivedInput = toolInput;
         toolInput = enforceSpaceScope(toolName, toolInput, actingIdentity);
         executionBuilder.toolInput(toolInput);
         boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName);
@@ -396,7 +400,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           mcpToolApprovalService.checkNotStopped(getAskedUser(grantRequest), conversationId, turnId);
         }
         if (asksApproval) {
-          String cardApprover = approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
+          String cardApprover = runApprovedCall(turnId, receivedInput, grantRequest, executionBuilder) ? null :
+                                approveCall(id, turnId, grantRequest, alwaysAsk, executionBuilder);
           approvedBy = cardApprover == null ? approvedBy : cardApprover;
         } else if (agentWrite) {
           // an agent account runs an approval-gated tool only under its own
@@ -775,6 +780,53 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     private String getAskedUser(McpToolGrantRequest grantRequest) {
       ActingIdentity actingIdentity = grantRequest.actingIdentity();
       return actingIdentity == null || actingIdentity.onBehalfOf() == null ? grantRequest.username() : actingIdentity.onBehalfOf();
+    }
+
+    /**
+     * Lets a call run when a person already approved this very call, by
+     * approving the proposal it runs: the approval is taken, for that call
+     * only, and the step traced as granted. Only a call of the internal client
+     * running a proposal is looked up, never one an agent account makes as
+     * itself, which runs under its own grants.
+     *
+     * @param turnId           the turn the call announced
+     * @param receivedInput    the call arguments as received, before the space
+     *                           scope check may have added the space to them
+     * @param grantRequest     the call as the server resolved it
+     * @param executionBuilder the trace builder of the call
+     * @return true when the call was approved, false when it still has to be
+     * @throws UserToolRefusedException when the provider is still waiting for
+     *           the proposal's call
+     */
+    private boolean runApprovedCall(String turnId,
+                                    String receivedInput,
+                                    McpToolGrantRequest grantRequest,
+                                    UserToolExecutionBuilder executionBuilder) {
+      Long proposalId = getCurrentProposalId();
+      if (proposalId == null || mcpToolGrantService == null || isAgentActor(grantRequest.actingIdentity())) {
+        return false;
+      }
+      McpToolApprovedCallRequest approvedCallRequest = new McpToolApprovedCallRequest(grantRequest.username(),
+                                                                                      grantRequest.toolName(),
+                                                                                      receivedInput,
+                                                                                      grantRequest.agentNameId(),
+                                                                                      grantRequest.conversationId(),
+                                                                                      turnId,
+                                                                                      proposalId);
+      if (!mcpToolGrantService.takeApprovedCall(approvedCallRequest, grantRequest.retry())) {
+        return false;
+      }
+      log.info("Tool '{}' run for user '{}' as the approved proposal '{}' (agent: {}, conversation: {}, client: {})",
+               grantRequest.toolName(),
+               grantRequest.username(),
+               proposalId,
+               grantRequest.agentNameId(),
+               grantRequest.conversationId(),
+               grantRequest.clientId());
+      mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.TOOL_EXECUTION_GRANTED)
+                                                                .grantOwnerType(McpToolGrantOwnerType.USER.name())
+                                                                .build());
+      return true;
     }
 
     /**

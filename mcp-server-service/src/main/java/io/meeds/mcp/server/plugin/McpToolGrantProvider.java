@@ -20,12 +20,17 @@ package io.meeds.mcp.server.plugin;
 
 import java.util.List;
 
+import io.meeds.mcp.server.model.McpToolApprovedCallRequest;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 
 /**
  * The store of standing tool approvals, contributed by another add-on (the AI
- * add-on): the MCP server decides, the provider only keeps the grants. With no
+ * add-on): the MCP server decides which grant applies, the provider only keeps
+ * them. The approval of one call given before it was made is the exception: the
+ * provider compares it with the call, and its answer decides
+ * ({@link #takeApprovedCall(McpToolApprovedCallRequest)}). With no
  * provider installed no grant ever applies and every approval-gated call shows
  * its card, as before standing approvals existed.
  * <p>
@@ -69,5 +74,26 @@ public interface McpToolGrantProvider {
    * @return the stored grant, with its id
    */
   McpToolGrant createGrant(McpToolGrant grant, McpToolGrantRequest request);
+
+  /**
+   * Takes the approval a person gave to this very call before it was made, by
+   * approving the proposal it runs. It is no standing approval: it covers that
+   * one call, whatever the tool, one that always asks or refuses standing
+   * approvals included, and is gone once taken. The provider answers true only
+   * for an approval it holds itself, still valid, whose every value, the
+   * arguments included, is the call's; it never answers from the values of the
+   * request alone.
+   *
+   * @param request the call as the server resolved it
+   * @return true when the call was approved, its approval then taken; false,
+   *         the approval left in place, for any other call
+   * @throws UserToolRefusedException when the approval of that proposal was
+   *                                    already taken by a call the provider is
+   *                                    still waiting for: the same call sent
+   *                                    twice is refused, not asked again
+   */
+  default boolean takeApprovedCall(McpToolApprovedCallRequest request) {
+    return false;
+  }
 
 }
