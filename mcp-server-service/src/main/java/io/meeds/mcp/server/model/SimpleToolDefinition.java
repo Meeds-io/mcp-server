@@ -143,6 +143,17 @@ public class SimpleToolDefinition implements ToolDefinition {
   private boolean         alwaysAsk;
 
   /**
+   * The list argument whose items the user accepts one by one on the card
+   * (EXO-98465), null when a call is approved as a whole. The tool then writes
+   * only what {@code McpToolUtils.getCurrentAcceptedItems()} says. Owned by the
+   * add-on, like the icon: always read from its file, never from the persisted
+   * copy.
+   */
+  @JsonProperty("items_argument")
+  @JsonInclude(Include.NON_EMPTY)
+  private String          itemsArgument;
+
+  /**
    * Builds a definition with no icon.
    *
    * @param name            the tool name
@@ -170,8 +181,8 @@ public class SimpleToolDefinition implements ToolDefinition {
   }
 
   /**
-   * Copies a definition, its icon, its space scope, its "always ask" mark and its
-   * unknown keys included.
+   * Copies a definition, its icon, its space scope, its "always ask" mark, its
+   * items argument and its unknown keys included.
    *
    * @param simpleToolDefinition the definition to copy
    */
@@ -189,6 +200,7 @@ public class SimpleToolDefinition implements ToolDefinition {
     this.spaceScope = simpleToolDefinition.spaceScope;
     this.approvalOutsideChat = simpleToolDefinition.approvalOutsideChat;
     this.alwaysAsk = simpleToolDefinition.alwaysAsk;
+    this.itemsArgument = simpleToolDefinition.itemsArgument;
   }
 
   @Override

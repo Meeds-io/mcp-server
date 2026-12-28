@@ -308,6 +308,19 @@ public class McpServerToolService {
   }
 
   /**
+   * Tells which list argument of a tool holds the items the user accepts one by
+   * one, as the add-on that ships it says in its definition
+   * ({@code items_argument}).
+   *
+   * @param toolName the MCP tool name
+   * @return the argument name, or null when a call is approved as a whole
+   */
+  public String getItemsArgument(String toolName) {
+    SimpleToolDefinition toolDefinition = StringUtils.isBlank(toolName) ? null : getToolDefinition(toolName);
+    return toolDefinition == null ? null : StringUtils.trimToNull(toolDefinition.getItemsArgument());
+  }
+
+  /**
    * @return the names of the tools marked "always ask", by the add-on that
    *         ships them or by an administrator, sorted
    * @throws IllegalStateException when the flags can't be read
@@ -990,6 +1003,7 @@ public class McpServerToolService {
     savedDefinition.setSpaceScope(shippedDefinition.getSpaceScope());
     savedDefinition.setApprovalOutsideChat(shippedDefinition.isApprovalOutsideChat());
     savedDefinition.setAlwaysAsk(shippedDefinition.isAlwaysAsk());
+    savedDefinition.setItemsArgument(shippedDefinition.getItemsArgument());
     savedDefinition.setAnnotations(withReadOnlyHint(savedDefinition.getAnnotations(),
                                                     shippedDefinition.getAnnotations() == null ? null :
                                                                                                shippedDefinition.getAnnotations()

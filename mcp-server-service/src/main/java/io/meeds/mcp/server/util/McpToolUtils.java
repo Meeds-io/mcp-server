@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -372,6 +373,9 @@ public class McpToolUtils {
   /** Tags of the blocks a text of several paragraphs may already hold. */
   private static final Pattern      BLOCK_TAG                                     =
                                               Pattern.compile("(?i)<(?:p|div|ul|ol|li|table|blockquote|pre|h[1-6])\\b");
+
+  /** The accepted items of the call that runs in this thread. */
+  private static final ThreadLocal<AcceptedItems> CURRENT_ACCEPTED_ITEMS          = new ThreadLocal<>();
 
   /** Characters no text holds, which Markdown gives no meaning. */
   private static final String       KEPT_BACKSLASH                                = "\uFDD0";
@@ -1282,11 +1286,65 @@ public class McpToolUtils {
    *
    * @return the accepted items, or null when the call came with none or with
    *         a value that can't be read: never read as all of them, nor used
-   *         for a call whose user answers a card
+   *         for a call whose user chooses them on a card
    */
   public static AcceptedItems getAcceptedItemsHeader() {
     HttpServletRequest request = getInternalToolCallRequest();
     return request == null ? null : AcceptedItems.ofValue(request.getHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM));
+  }
+
+  /**
+   * Tells whether the internal client named the accepted items beside the
+   * current Tool call, rightly or not: a value that can't be read is a choice
+   * that got lost, not the absence of one.
+   *
+   * @return true when the call came with the
+   *         {@link #TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM} header
+   */
+  public static boolean hasAcceptedItemsHeader() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request != null && request.getHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM) != null;
+  }
+
+  /**
+   * Tells a tool whose items are accepted one by one which ones it may write.
+   * Read from the tool method only, in the thread that called it.
+   *
+   * @return the accepted items of the call that runs, or null when nobody said
+   *         which: the tool then writes nothing
+   */
+  public static AcceptedItems getCurrentAcceptedItems() {
+    return CURRENT_ACCEPTED_ITEMS.get();
+  }
+
+  /**
+   * Runs a tool with the accepted items of its call, and with those only: a
+   * call made within another one never reads the other's.
+   *
+   * @param acceptedItems the accepted items, null when the call has none
+   * @param toolCall the run of the tool
+   * @return the tool output
+   */
+  public static String callWithAcceptedItems(AcceptedItems acceptedItems, Supplier<String> toolCall) {
+    AcceptedItems outerItems = CURRENT_ACCEPTED_ITEMS.get();
+    setCurrentAcceptedItems(acceptedItems);
+    try {
+      return toolCall.get();
+    } finally {
+      setCurrentAcceptedItems(outerItems);
+    }
+  }
+
+  /**
+   * @param acceptedItems the accepted items of the call that runs from now on
+   *          in this thread, null for none
+   */
+  private static void setCurrentAcceptedItems(AcceptedItems acceptedItems) {
+    if (acceptedItems == null) {
+      CURRENT_ACCEPTED_ITEMS.remove();
+    } else {
+      CURRENT_ACCEPTED_ITEMS.set(acceptedItems);
+    }
   }
 
   /**

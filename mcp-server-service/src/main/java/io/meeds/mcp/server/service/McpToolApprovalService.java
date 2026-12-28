@@ -343,9 +343,9 @@ public class McpToolApprovalService {
    * Asks the user which items of a call are accepted, on a card as
    * {@link #requestApproval} shows, and waits for the answer. A yes that names
    * no item, or one the call doesn't have, approves nothing and creates no
-   * standing approval. The answer is the only word on this call: the accepted
-   * items told beside a call are for one that shows no card, and never
-   * complete or replace an answer.
+   * standing approval. The answer is the only word on this call: a call that
+   * came with its accepted items isn't asked for them again, and is approved as
+   * a whole by {@link #requestApproval}.
    *
    * @param id                the call identifier
    * @param conversationId    the chat conversation showing the card
