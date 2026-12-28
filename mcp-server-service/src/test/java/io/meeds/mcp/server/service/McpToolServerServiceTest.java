@@ -160,6 +160,35 @@ class McpToolServerServiceTest {
     lenient().when(authentication.getName()).thenReturn(USERNAME);
   }
 
+  /**
+   * Only a tool known to read, and asking nothing, is no write: one that says
+   * nothing, or that nobody knows, is answered as a write.
+   */
+  @Test
+  void isWriteTool_anyToolNotKnownToRead() {
+    assertTrue(isWriteTool(null));
+    assertTrue(isWriteTool(toolWithReadOnlyHint(false, null)));
+    assertTrue(isWriteTool(toolWithReadOnlyHint(false, false)));
+    assertTrue(isWriteTool(toolWithReadOnlyHint(true, true)));
+    assertFalse(isWriteTool(toolWithReadOnlyHint(false, true)));
+    SimpleToolDefinition withoutAnnotations = new SimpleToolDefinition();
+    withoutAnnotations.setName(ALPHA_TOOL);
+    assertTrue(isWriteTool(withoutAnnotations));
+  }
+
+  private boolean isWriteTool(SimpleToolDefinition definition) {
+    doReturn(definition).when(mcpServerToolService).getToolDefinitionByMethodName("alphaTool");
+    return mcpServerToolService.isWriteTool("alphaTool");
+  }
+
+  private static SimpleToolDefinition toolWithReadOnlyHint(boolean requireApproval, Boolean readOnlyHint) {
+    SimpleToolDefinition definition = new SimpleToolDefinition();
+    definition.setName(ALPHA_TOOL);
+    definition.setRequireApproval(requireApproval);
+    definition.setAnnotations(new ToolAnnotations(null, readOnlyHint, null, null, null, null));
+    return definition;
+  }
+
   @Test
   void getToolDefinitions_whenEmpty_importsFromClasspathResources_andPersists(// NOSONAR
                                                                               @TempDir
