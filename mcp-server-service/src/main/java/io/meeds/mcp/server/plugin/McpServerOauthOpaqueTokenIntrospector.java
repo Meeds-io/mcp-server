@@ -80,6 +80,12 @@ public class McpServerOauthOpaqueTokenIntrospector implements OpaqueTokenIntrosp
                                                    authorities);
   }
 
+  /**
+   * @return the Spring introspector doing the actual call to the authorization
+   *         server's introspection endpoint, built lazily because the internal
+   *         client secret it authenticates with is read from the settings, or
+   *         created there, on first use
+   */
   public SpringOpaqueTokenIntrospector getDelegate() {
     if (delegate == null) {
       delegate = SpringOpaqueTokenIntrospector.withIntrospectionUri(oAuthClientProperties.getOpaquetoken()

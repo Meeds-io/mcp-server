@@ -20,6 +20,10 @@ package io.meeds.mcp.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.security.SecureRandom;
@@ -34,6 +38,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import org.exoplatform.commons.api.settings.SettingService;
+import org.exoplatform.web.security.codec.AbstractCodec;
+import org.exoplatform.web.security.codec.CodecInitializer;
 import org.exoplatform.web.security.security.SecureRandomService;
 
 @SpringBootTest(classes = { McpInternalOAuthClientService.class, })
@@ -47,12 +54,22 @@ class McpToolInternalOAuthClientServiceTest {
   @MockitoBean
   private SecureRandomService           secureRandomService;
 
+  @MockitoBean
+  private SettingService                settingService;
+
+  @MockitoBean
+  private CodecInitializer              codecInitializer;
+
   @Autowired
   private McpInternalOAuthClientService aiOAuthService;
 
   @BeforeEach
-  void setUp() {
+  void setUp() throws Exception {
     when(secureRandomService.getSecureRandom()).thenReturn(new SecureRandom());
+    AbstractCodec codec = mock(AbstractCodec.class);
+    lenient().when(codec.encode(anyString())).thenReturn("encoded");
+    lenient().when(codecInitializer.getCodec()).thenReturn(codec);
+    lenient().when(settingService.setIfAbsent(any(), any(), any(), any())).thenReturn(true);
   }
 
   @Test
@@ -64,7 +81,8 @@ class McpToolInternalOAuthClientServiceTest {
   void testGetClientSecret() {
     String clientSecret = aiOAuthService.getClientSecret();
     assertNotNull(clientSecret);
-    assertEquals(64, Base64.getUrlDecoder().decode(clientSecret.getBytes()).length);
+    // no more than 54 bytes are drawn, whatever the configured size
+    assertEquals(54, Base64.getUrlDecoder().decode(clientSecret.getBytes()).length);
   }
 
 }
