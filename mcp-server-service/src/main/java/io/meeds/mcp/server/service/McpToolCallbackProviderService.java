@@ -34,6 +34,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
 import static io.meeds.mcp.server.util.McpToolUtils.isCurrentCallRetry;
+import static io.meeds.mcp.server.util.McpToolUtils.isEveryWriteAsked;
 import static io.meeds.mcp.server.util.McpToolUtils.isInternalClientAuthentication;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpToolUtils.toCamelCase;
@@ -381,7 +382,10 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         String receivedInput = toolInput;
         toolInput = enforceSpaceScope(toolName, toolInput, actingIdentity);
         executionBuilder.toolInput(toolInput);
-        boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName);
+        // a turn the user started by tapping a choice the assistant wrote: each
+        // of its writes asks, as an "always ask" tool does
+        boolean alwaysAsk = mcpServerToolService.isAlwaysAsk(toolName)
+                            || (isEveryWriteAsked() && mcpServerToolService.isWriteTool(toolMethod.getName()));
         // A call from an outside AI app to a tool that declares
         // approval_outside_chat always waits for its user's approval on the
         // platform, whatever write scope its token holds
