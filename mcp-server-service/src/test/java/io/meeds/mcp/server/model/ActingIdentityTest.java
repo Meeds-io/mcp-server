@@ -23,9 +23,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import io.meeds.mcp.server.constant.AnswerAudience;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.PrincipalKind;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -57,7 +60,8 @@ class ActingIdentityTest {
     assertThat(person.callingAgent()).isNull();
     assertThat(person.grantScope()).isNull();
     assertThat(person.origin()).isEqualTo(Origin.CHAT);
-    assertThat(ActingIdentity.external(USER)).isEqualTo(ActingIdentity.person(USER, Origin.EXTERNAL_MCP));
+    assertThat(ActingIdentity.external(USER)).isEqualTo(ActingIdentity.person(USER, Origin.EXTERNAL_MCP)
+                                                                      .withAudience(AnswerAudience.ASKER));
   }
 
   /**
@@ -291,6 +295,59 @@ class ActingIdentityTest {
     assertThat(reply.withGrantScope("email-filter:42").origin()).isEqualTo(Origin.SOURCE);
     assertThat(ActingIdentity.person(USER, Origin.CHAT, SPACE_ID).withHop(AGENT).withGrantScope(AGENT).spaceScope()).isEqualTo(SPACE_ID);
     assertThat(ActingIdentity.person(USER, Origin.CHAT).withHop(AGENT).spaceScope()).isNull();
+  }
+
+  /**
+   * Who reads the answer isn't known until an entry point states it, whatever
+   * the origin, but for an external client, whose user alone reads it.
+   * Mutants: an audience guessed by a factory; {@code external} without one.
+   */
+  @Test
+  void audienceIsUnknownUntilStated() {
+    for (Origin origin : Origin.values()) {
+      assertThat(ActingIdentity.person(USER, origin, SPACE_ID).audience()).as(origin.name()).isNull();
+      assertThat(ActingIdentity.agent("agent-mail", AGENT, origin, SPACE_ID).audience()).as(origin.name()).isNull();
+    }
+    assertThat(ActingIdentity.external(USER).audience()).isEqualTo(AnswerAudience.ASKER);
+  }
+
+  /**
+   * An audience goes with the origins whose answers have those readers only:
+   * an answer on a task has none, since people outside the space may read it.
+   * Mutants: the check removed; an origin added to either audience.
+   */
+  @Test
+  void audienceMatchesTheOrigin() {
+    Map<AnswerAudience, Set<Origin>> allowed = Map.of(AnswerAudience.ASKER,
+                                                      Set.of(Origin.CHAT, Origin.EXTERNAL_MCP, Origin.DIRECT_MESSAGE),
+                                                      AnswerAudience.SPACE_MEMBERS,
+                                                      Set.of(Origin.MENTION, Origin.ROOM_MENTION, Origin.SCHEDULE));
+    for (AnswerAudience audience : AnswerAudience.values()) {
+      for (Origin origin : Origin.values()) {
+        ActingIdentity identity = ActingIdentity.person(USER, origin, SPACE_ID);
+        if (allowed.get(audience).contains(origin)) {
+          assertThat(identity.withAudience(audience).audience()).as(origin.name()).isEqualTo(audience);
+        } else {
+          assertThatThrownBy(() -> identity.withAudience(audience)).as("%s, %s", audience, origin)
+                                                                   .isInstanceOf(IllegalArgumentException.class);
+        }
+      }
+    }
+  }
+
+  /**
+   * An agent called by another keeps its readers; a grant scope that changes
+   * the origin drops them, and one that keeps it doesn't. Mutants: the hop
+   * built without them; the change of origin keeping them.
+   */
+  @Test
+  void derivationsKeepTheAudienceOfTheSameOrigin() {
+    ActingIdentity chat = ActingIdentity.person(USER, Origin.CHAT).withAudience(AnswerAudience.ASKER);
+
+    assertThat(chat.withHop(AGENT).audience()).isEqualTo(AnswerAudience.ASKER);
+    assertThat(chat.withGrantScope(AGENT).audience()).isEqualTo(AnswerAudience.ASKER);
+    assertThat(chat.withGrantScope("schedule:12").audience()).isNull();
+    assertThat(chat.withGrantScope("email-filter:42").audience()).isNull();
   }
 
   /**
