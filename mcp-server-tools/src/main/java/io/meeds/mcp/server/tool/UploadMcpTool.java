@@ -40,6 +40,7 @@ import io.meeds.mcp.server.plugin.McpToolPlugin;
 import io.meeds.mcp.server.tool.model.UploadLinkModel;
 import io.meeds.mcp.server.tool.model.UploadStatusModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
+import io.meeds.mcp.server.util.McpClusterNodeUtils;
 
 /**
  * Lets an agent send a file from its own machine to the platform without
@@ -98,13 +99,6 @@ public class UploadMcpTool implements McpToolPlugin {
   private static final int     MAX_NAME_LENGTH        = 255;
 
   private static final long    BYTES_PER_MB           = 1024L * 1024L;
-
-  /**
-   * A cluster node name the routing cookie may carry: what a Tomcat
-   * {@code jvmRoute} holds, and nothing that could break the command's
-   * quoting.
-   */
-  private static final Pattern NODE_NAME              = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
   private final UploadService  uploadService;
 
@@ -207,11 +201,11 @@ public class UploadMcpTool implements McpToolPlugin {
    *           {@code jvmRoute} does not, which could break the command
    */
   private String routingCookie() {
-    String nodeName = clusterNodeName == null ? null : StringUtils.trim(clusterNodeName.getNodeName());
-    if (StringUtils.isBlank(nodeName)) {
+    String nodeName = McpClusterNodeUtils.getNodeName(clusterNodeName);
+    if (nodeName == null) {
       return null;
     }
-    if (!NODE_NAME.matcher(nodeName).matches()) {
+    if (!McpClusterNodeUtils.isRoutableNodeName(nodeName)) {
       throw new IllegalStateException("This server's cluster node name (exo.cluster.node.name) cannot route an upload "
           + "link: it may hold only letters, digits, '.', '_' and '-'. An administrator must fix it before files can be "
           + "sent by link.");

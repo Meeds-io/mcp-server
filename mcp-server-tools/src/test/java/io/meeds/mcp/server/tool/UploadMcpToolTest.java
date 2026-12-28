@@ -320,11 +320,13 @@ class UploadMcpToolTest {
       assertEquals("curl -sS -H 'Authorization: Bearer " + TOKEN + "' -F 'file=@<path-to-file>;filename=\"a.png\"' '"
           + link.uploadUrl() + "'", link.curlCommand(), String.valueOf(blank));
     }
-    ReflectionTestUtils.setField(tool, "clusterNodeName", clusterNode("node-2"));
-    UploadLinkModel link = tool.startUpload("a.png", 10L);
-    assertEquals("curl -sS -H 'Authorization: Bearer " + TOKEN + "' -b 'JSESSIONID=upload.node-2' "
-        + "-F 'file=@<path-to-file>;filename=\"a.png\"' '" + link.uploadUrl() + "'", link.curlCommand());
-    assertTrue(link.nextStep().contains("only on the server that issued it"), link.nextStep());
+    for (String nodeName : new String[] { "node-2", "PLF-Node01" }) {
+      ReflectionTestUtils.setField(tool, "clusterNodeName", clusterNode(nodeName));
+      UploadLinkModel link = tool.startUpload("a.png", 10L);
+      assertEquals("curl -sS -H 'Authorization: Bearer " + TOKEN + "' -b 'JSESSIONID=upload." + nodeName + "' "
+          + "-F 'file=@<path-to-file>;filename=\"a.png\"' '" + link.uploadUrl() + "'", link.curlCommand());
+      assertTrue(link.nextStep().contains("only on the server that issued it"), link.nextStep());
+    }
   }
 
   /**
