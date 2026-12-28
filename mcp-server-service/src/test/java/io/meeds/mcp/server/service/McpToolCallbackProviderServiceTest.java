@@ -33,6 +33,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ORIGIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_SPACE_SCOPE_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_TARGET_STATE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_TURN_ID_PARAM;
@@ -1609,6 +1610,74 @@ class McpToolCallbackProviderServiceTest {
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(false);
 
     assertThrows(io.meeds.mcp.server.model.UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+  }
+
+  /**
+   * In a turn started by a tapped choice, a tool that writes shows its card,
+   * without « Always allow » and whatever grant covers it, even when it asks
+   * nothing otherwise. Mutant: the header not read.
+   *
+   * @param approved the card's answer
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  void call_writeOfATappedTurn_asksWhateverTheTool(boolean approved) {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM, "true");
+    lenient().when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isWriteTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    answerCard(approved);
+
+    if (approved) {
+      assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+    } else {
+      assertThrows(UserToolDeniedException.class, () -> toolCallback.call(TOOL_INPUT));
+    }
+
+    verify(mcpToolGrantService, never()).findApplicableGrant(any(), any());
+    verify(mcpToolApprovalService).requestApproval(anyString(),
+                                                   eq(CONVERSATION_ID), any(),
+                                                   eq(TOOL_METHOD),
+                                                   anyString(),
+                                                   eq(USERNAME),
+                                                   any(),
+                                                   eq(false),
+                                                   eq(null));
+  }
+
+  /** A tool that only reads shows no card in such a turn. Mutant: every tool asked. */
+  @Test
+  void call_readOfATappedTurn_asksNothing() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM, "true");
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    when(mcpServerToolService.isWriteTool(TOOL_METHOD)).thenReturn(false);
+
+    assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+
+    verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+  }
+
+  /** A write of such a turn is refused, not run, when no card can be shown. */
+  @Test
+  void call_writeOfATappedTurn_refusedWithoutApprovalScope() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM, "true");
+    when(mcpServerToolService.isWriteTool(TOOL_METHOD)).thenReturn(true);
+    when(mcpServerToolService.hasApprovalScope(any())).thenReturn(false);
+
+    assertThrows(IllegalAccessException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /** The header of a caller that isn't the platform's own client is ignored. */
+  @Test
+  void call_everyWriteAsksHeaderOfAnotherCaller_isIgnored() {// NOSONAR
+    bindRequest("forged-context-id", CONVERSATION_ID).addHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM, "true");
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+
+    assertTrue(toolCallback.call(TOOL_INPUT).contains("Hello Bob"));
+
+    verify(mcpServerToolService, never()).isWriteTool(any());
   }
 
   /**
