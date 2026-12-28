@@ -59,6 +59,7 @@
 
   <remove-configuration>io.meeds.social.space.template.storage.SpaceTemplateStorage</remove-configuration>
   <remove-configuration>io.meeds.social.space.template.service.SpaceTemplateService</remove-configuration>
+  <remove-configuration>io.meeds.social.space.security.service.SpaceSecurityService</remove-configuration>
   <remove-configuration>org.exoplatform.social.core.jpa.search.ActivitySearchConnector</remove-configuration>
   <remove-configuration>org.exoplatform.social.core.jpa.search.ProfileSearchConnector</remove-configuration>
   <remove-configuration>org.exoplatform.services.rest.impl.provider.JAXBContextResolver</remove-configuration>
