@@ -51,6 +51,7 @@ import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.commonmark.node.Node;
+import org.commonmark.node.Paragraph;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.springframework.ai.tool.method.MethodToolCallback;
@@ -77,6 +78,7 @@ import org.exoplatform.services.security.ConversationState;
 import io.meeds.mcp.server.constant.AnswerAudience;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.PrincipalKind;
+import io.meeds.mcp.server.model.AcceptedItems;
 import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.model.PrincipalRef;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
@@ -121,6 +123,14 @@ public class McpToolUtils {
    * value: see {@link #getCurrentTurnId()}.
    */
   public static final String        TOOL_CONTEXT_TURN_ID_PARAM                    = "turnId";
+
+  /**
+   * Header of the internal client: which items of the call are accepted, as
+   * {@link AcceptedItems#toValue()} writes them, for a tool whose items are
+   * accepted one by one. Never an argument of the call, which the model
+   * writes.
+   */
+  public static final String        TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM             = "acceptedItems";
 
   /** Longest turn id echoed back to the chat; a longer one is dropped. */
   public static final int           MAX_TURN_ID_LENGTH                            = 200;
@@ -335,6 +345,40 @@ public class McpToolUtils {
   public static final String        AI_AGENT_TOOL_NAME_PARAM                      = "toolName";
 
   public static final String        AI_AGENT_TOOL_EXEC_COMPLETED_PARAM            = "completed";
+
+  /**
+   * Parameter of an approval request: how many items the user accepts one by
+   * one, absent when the call is approved as a whole.
+   */
+  public static final String        AI_AGENT_TOOL_ITEM_COUNT_PARAM                = "itemCount";
+
+  /** Parameter of an approval answer: the numbers of the accepted items. */
+  public static final String        AI_AGENT_TOOL_ACCEPTED_ITEMS_PARAM            = "acceptedItems";
+
+  /**
+   * Parameter of an approval answer: the user said yes, without saying rightly
+   * which items, so that nothing was approved.
+   */
+  public static final String        AI_AGENT_TOOL_CHOICE_MISSING_PARAM            = "choiceMissing";
+
+  /**
+   * What {@link #inlineMarkdownToHtml(String)} keeps as typed: a backslash, an
+   * underscore, and the stars between two letters or figures (« 10*20*30 »). An
+   * HTML tag is matched first, so that nothing changes in it.
+   */
+  private static final Pattern      KEPT_AS_TYPED                                 =
+                                                  Pattern.compile("</?[a-zA-Z][^<>]*>|\\\\|_|(?<=[\\p{L}\\p{N}])\\*++(?=[\\p{L}\\p{N}])");
+
+  /** Tags of the blocks a text of several paragraphs may already hold. */
+  private static final Pattern      BLOCK_TAG                                     =
+                                              Pattern.compile("(?i)<(?:p|div|ul|ol|li|table|blockquote|pre|h[1-6])\\b");
+
+  /** Characters no text holds, which Markdown gives no meaning. */
+  private static final String       KEPT_BACKSLASH                                = "\uFDD0";
+
+  private static final String       KEPT_UNDERSCORE                               = "\uFDD1";
+
+  private static final String       KEPT_STAR                                     = "\uFDD2";
 
   /** Event parameter: the standing approval a call ran under, or created. */
   public static final String        AI_AGENT_TOOL_GRANT_ID_PARAM                  = "grantId";
@@ -1232,6 +1276,20 @@ public class McpToolUtils {
   }
 
   /**
+   * Resolves which items of the current Tool call are accepted, from the
+   * {@link #TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM} header of the internal client
+   * only ({@link #getInternalToolCallRequest()}).
+   *
+   * @return the accepted items, or null when the call came with none or with
+   *         a value that can't be read: never read as all of them, nor used
+   *         for a call whose user answers a card
+   */
+  public static AcceptedItems getAcceptedItemsHeader() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request == null ? null : AcceptedItems.ofValue(request.getHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM));
+  }
+
+  /**
    * Resolves the agent run the current Tool call is made in, from the
    * {@link #TOOL_CONTEXT_RUN_ID_PARAM} header, read as
    * {@link #getCurrentProposalId()} is and only told on the event.
@@ -1406,6 +1464,50 @@ public class McpToolUtils {
       log.warn("Error transforming content to markdown (use original content): {}", markdown, e);
       return markdown;
     }
+  }
+
+  /**
+   * Renders the Markdown written within a line (stars for bold and italic,
+   * code, links) into HTML, HTML tags kept, for a text that takes the place of
+   * a part of a paragraph. What may be a part of the text stays as typed: a
+   * list's or a title's mark (« 2. Cost » would lose its number), a backslash,
+   * an underscore, and a star between two letters or figures.
+   *
+   * @param text the text, in HTML or Markdown, may be null or blank
+   * @return the HTML, with no paragraph around a single one; the text unchanged
+   *         when a part of it would not be shown, or when it holds several
+   *         paragraphs in HTML
+   */
+  public static String inlineMarkdownToHtml(String text) {
+    if (StringUtils.isBlank(text) || Strings.CS.containsAny(text, KEPT_BACKSLASH, KEPT_UNDERSCORE, KEPT_STAR)) {
+      return text;
+    }
+    String kept = KEPT_AS_TYPED.matcher(text).replaceAll(match -> Matcher.quoteReplacement(toKept(match.group())));
+    Node document = Parser.builder().enabledBlockTypes(Set.of()).build().parse(kept);
+    for (Node block = document.getFirstChild(); block != null; block = block.getNext()) {
+      // « [Note]: see » is read as the target of a link, and shows nothing
+      if (!(block instanceof Paragraph)) {
+        return text;
+      }
+    }
+    boolean single = document.getFirstChild() == document.getLastChild();
+    if (!single && BLOCK_TAG.matcher(text).find()) {
+      return text;
+    }
+    String html = HtmlRenderer.builder().build().render(document).trim();
+    return (single ? Strings.CS.removeEnd(Strings.CS.removeStart(html, "<p>"), "</p>") : html).replace(KEPT_BACKSLASH, "\\")
+                                                                                              .replace(KEPT_UNDERSCORE, "_")
+                                                                                              .replace(KEPT_STAR, "*");
+  }
+
+  /**
+   * @param typed an HTML tag, a backslash, an underscore or stars
+   * @return the tag itself, or what stands for the others while Markdown is
+   *         read
+   */
+  private static String toKept(String typed) {
+    return typed.startsWith("<") ? typed
+                                 : typed.replace("\\", KEPT_BACKSLASH).replace("_", KEPT_UNDERSCORE).replace("*", KEPT_STAR);
   }
 
   /**

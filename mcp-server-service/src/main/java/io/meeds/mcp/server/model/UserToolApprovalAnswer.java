@@ -44,6 +44,15 @@ public class UserToolApprovalAnswer {
   /** Whether the user kept the card for later: never approved then. */
   private boolean      kept;
 
+  /** The items of the call the user accepted, or null for a card that has none to choose. */
+  private AcceptedItems acceptedItems;
+
+  /**
+   * Whether the answer doesn't say, or not rightly, which items are accepted on
+   * a card that asks it: nothing is approved then.
+   */
+  private boolean      choiceMissing;
+
   /** The standing approval created by an "Always allow" answer, or null. */
   private McpToolGrant grant;
 
