@@ -113,6 +113,8 @@ class McpToolPrecheckServiceTest {
     McpToolCallPrecheck failing = precheck(true);
     when(failing.getItems(TOOL, ARGUMENTS, USERNAME)).thenThrow(new IllegalStateException("connection refused"));
     McpToolCallPrecheck silent = precheck(true);
+    // what a precheck that tells no item answers, and not a mock's empty list
+    when(silent.getItems(TOOL, ARGUMENTS, USERNAME)).thenReturn(null);
     McpToolCallPrecheck telling = precheck(true);
     List<McpToolCallItem> items = List.of(new McpToolCallItem("Cost", "One.", "1.", false, true));
     when(telling.getItems(TOOL, ARGUMENTS, USERNAME)).thenReturn(items);
