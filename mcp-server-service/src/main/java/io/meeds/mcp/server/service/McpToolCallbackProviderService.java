@@ -36,6 +36,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentUserName;
 import static io.meeds.mcp.server.util.McpToolUtils.getMethodToolFieldValue;
 import static io.meeds.mcp.server.util.McpToolUtils.hasAcceptedItemsHeader;
+import static io.meeds.mcp.server.util.McpToolUtils.hasProposalHeader;
 import static io.meeds.mcp.server.util.McpToolUtils.isCurrentCallRetry;
 import static io.meeds.mcp.server.util.McpToolUtils.isEveryWriteAsked;
 import static io.meeds.mcp.server.util.McpToolUtils.isInternalClientAuthentication;
@@ -257,7 +258,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                              "Not executed: whether the user turned the tool '%s' off couldn't be checked. Say it couldn't be run for now and that trying again later may work; don't say the user turned it off.";
 
     private static final String          LLM_NO_ITEM_EXPLANATION          =
-                                                             "Not executed: '%s' needs '%s' as a list with one item at least. Call it again that way.";
+                                                             "Nothing was changed: '%s' needs '%s' as a list with one item at least. Call it again that way.";
 
     private static final String          LLM_NO_APPROVER_EXPLANATION      =
                                                              "Tool '%s' requires an approval, and this call is made by an agent acting as itself, for whom nobody can approve it. As LLM, state in your answer that this tool can't be run without a standing approval.";
@@ -427,9 +428,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         String approvedBy = getCurrentProposalApprover();
         boolean asksApproval = outsideChat || alwaysAsk
                                || mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication);
-        // what the server lets run without a card is let run whole, unless the
-        // call came with the choice of a person
-        AcceptedItems acceptedItems = itemCount == 0 || toldItems != null ? toldItems : AcceptedItems.ALL;
+        AcceptedItems acceptedItems = toldItems;
         boolean agentWrite = !asksApproval && isAgentActor(actingIdentity)
                              && mcpServerToolService.isApprovalGatedTool(toolMethod.getName());
         if (asksApproval || agentWrite) {
@@ -450,14 +449,25 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                    executionBuilder);
             approvedBy = approval.approver() == null ? approvedBy : approval.approver();
             approvedOnPlatform = approval.onPlatform();
-            acceptedItems = approval.acceptedItems() == null ? acceptedItems : approval.acceptedItems();
+            if (toldItems == null) {
+              acceptedItems = approval.acceptedItems();
+            }
           }
-        } else if (agentWrite) {
-          // an agent account runs an approval-gated tool only under its own
-          // grants, whatever scope the internal client's token holds: a plain
-          // write scope, which skips the approval branch, never lets it run
-          // one ungranted
-          approveAgentWrite(grantRequest, executionBuilder);
+        } else {
+          if (agentWrite) {
+            // an agent account runs an approval-gated tool only under its own
+            // grants, whatever scope the internal client's token holds: a plain
+            // write scope, which skips the approval branch, never lets it run
+            // one ungranted
+            approveAgentWrite(grantRequest, executionBuilder);
+          }
+          if (itemCount > 0 && toldItems == null) {
+            // nobody is asked, so nobody chooses: the call is let run whole
+            acceptedItems = AcceptedItems.ALL;
+          }
+        }
+        if (itemCount > 0 && acceptedItems == null) {
+          throw new UserToolRefusedException(McpToolApprovalService.CHOICE_MISSING_RESULT);
         }
         // The tool may have been switched off, or set to « Never » by the
         // user, while the call waited for its approval
@@ -718,7 +728,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     /**
      * Reads the items a person accepted before the call was made, by approving
      * its request. A call that runs a request, or that came with a choice, must
-     * have a right one: a choice that got lost is refused before the approval
+     * have a right one, even when the number of the request can't be read: a
+     * choice that got lost is refused before the approval
      * of the request is taken, and never read as all the items, even under a
      * standing approval.
      *
@@ -728,7 +739,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      */
     private AcceptedItems getToldItems(int itemCount) {
       AcceptedItems toldItems = getAcceptedItemsHeader();
-      if (toldItems == null && !hasAcceptedItemsHeader() && getCurrentProposalId() == null) {
+      if (toldItems == null && !hasAcceptedItemsHeader() && !hasProposalHeader()) {
         return null;
       } else if (toldItems == null || !toldItems.isWithin(itemCount)) {
         throw new UserToolRefusedException(McpToolApprovalService.CHOICE_MISSING_RESULT);

@@ -30,7 +30,17 @@ import io.meeds.mcp.server.util.McpToolUtils;
  */
 public class ItemsToolPlugin implements McpToolPlugin {
 
+  private final Runnable onRun;
+
+  /**
+   * @param onRun what the test does when the tool runs, before it writes
+   */
+  public ItemsToolPlugin(Runnable onRun) {
+    this.onRun = onRun;
+  }
+
   public String applyChanges(List<String> noteChanges) {
+    onRun.run();
     AcceptedItems acceptedItems = McpToolUtils.getCurrentAcceptedItems();
     return acceptedItems == null ? "nothing" : "written " + acceptedItems.toNumbers(noteChanges.size());
   }

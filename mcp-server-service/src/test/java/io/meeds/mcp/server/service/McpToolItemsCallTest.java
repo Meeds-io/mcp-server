@@ -21,9 +21,20 @@ package io.meeds.mcp.server.service;
 import static io.meeds.mcp.server.util.McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_CONVERSATION_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_AGENT_NAME_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_KIND_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_USER_NAME_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_AGENT_CHAIN_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_AGENT_NAME_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ORIGIN_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_USER_NAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PARAM;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,6 +42,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockStatic;
@@ -49,6 +63,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -75,10 +90,14 @@ import org.exoplatform.services.security.Identity;
 import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.model.AcceptedItems;
 import io.meeds.mcp.server.model.McpToolGrant;
+import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.UserToolDeniedException;
+import io.meeds.mcp.server.model.UserToolExecution;
+import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolRefusedException;
+import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
 import io.meeds.mcp.server.plugin.SpaceScopeResolver;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -92,6 +111,8 @@ import io.meeds.mcp.server.util.McpToolUtils;
 class McpToolItemsCallTest {
 
   private static final String                 USERNAME    = "john";
+
+  private static final String                 AGENT       = "agent-mail";
 
   private static final String                 TOOL_METHOD = "applyChanges";
 
@@ -129,6 +150,14 @@ class McpToolItemsCallTest {
 
   private MockHttpServletRequest              request;
 
+  private boolean                             ran;
+
+  /** The session is started again before the tool reads, never after. */
+  private Runnable                            onRun       = () -> {
+    ran = true;
+    lifeCycle.verify(() -> RequestLifeCycle.restartTransaction());
+  };
+
   @BeforeEach
   void setUp() {
     when(mcpServerToolService.getToolDefinitionByMethodName(TOOL_METHOD)).thenReturn(new SimpleToolDefinition(TOOL_NAME,
@@ -149,7 +178,7 @@ class McpToolItemsCallTest {
                                                       mcpServerToolService,
                                                       mcpToolApprovalService,
                                                       userAcl,
-                                                      List.of(new ItemsToolPlugin()),
+                                                      List.of(new ItemsToolPlugin(() -> onRun.run())),
                                                       mcpToolGrantService,
                                                       new McpToolSpaceScopeService(spaceScopeResolvers),
                                                       new McpToolPrecheckService(prechecks)).getToolCallbacks()[0];
@@ -188,6 +217,120 @@ class McpToolItemsCallTest {
          .requestItemsApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), eq(3));
     order.verify(lifeCycle, () -> RequestLifeCycle.restartTransaction());
     verifyNoWholeCard();
+  }
+
+  /**
+   * The person who chose on the card is the one the trace names.
+   */
+  @Test
+  void aCardNamesWhoChose() {
+    answerItemsCard(AcceptedItems.ofNumbers("1"));
+    assertWritten("[1]");
+    ArgumentCaptor<UserToolExecution> traces = ArgumentCaptor.forClass(UserToolExecution.class);
+    verify(mcpToolApprovalService, atLeastOnce()).traceToolExecution(traces.capture());
+    assertEquals(USERNAME, traces.getValue().getApprovedBy());
+  }
+
+  /**
+   * A card that tells no choice is refused, never read as all the items.
+   */
+  @Test
+  void aCardThatTellsNoChoiceIsRefused() {
+    answerItemsCard(null);
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+    verifyNotRun();
+  }
+
+  /**
+   * A tool that always asks, a write that follows a tapped choice and a retried
+   * answer show the card that asks which items, a permission or not.
+   *
+   * @param why what makes the call ask
+   */
+  @ParameterizedTest
+  @ValueSource(strings = { "always ask", "tapped", "retried" })
+  void aCallThatAlwaysAsksShowsItsItems(String why) {
+    lenient().when(mcpServerToolService.hasApprovalScope(any())).thenReturn(true);
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any())).thenAnswer(invocation -> {
+      McpToolGrantRequest call = invocation.getArgument(0);
+      return call.retry() ? null : grant();
+    });
+    if ("always ask".equals(why)) {
+      when(mcpServerToolService.isAlwaysAsk(TOOL_NAME)).thenReturn(true);
+    } else if ("tapped".equals(why)) {
+      when(mcpServerToolService.isWriteTool(TOOL_METHOD)).thenReturn(true);
+      request.addHeader(TOOL_CONTEXT_EVERY_WRITE_ASKS_PARAM, "true");
+    } else {
+      request.addHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM, "12");
+    }
+    answerItemsCard(AcceptedItems.ofNumbers("2"));
+    assertWritten("[2]");
+  }
+
+  /**
+   * A card kept for later, or that nobody answered, writes nothing.
+   */
+  @Test
+  void aCardWithoutAnAnswerRunsNothing() {
+    for (RuntimeException answer : List.of(new UserToolKeptException("kept"), new UserToolTimeoutException("late"))) {
+      doThrow(answer).when(mcpToolApprovalService)
+                     .requestItemsApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), anyInt());
+      assertThrows(answer.getClass(), () -> toolCallback.call(TOOL_INPUT));
+      verifyNotRun();
+    }
+  }
+
+  /**
+   * The accepted items don't outlive a tool that fails, see {@link #tearDown()}.
+   */
+  @Test
+  void aToolThatFailsLeavesNoItems() {
+    coverByGrant();
+    onRun = () -> {
+      ran = true;
+      throw new IllegalStateException("failed");
+    };
+    assertThrows(Exception.class, () -> toolCallback.call(TOOL_INPUT));
+    assertTrue(ran);
+  }
+
+  /**
+   * An agent acting as itself writes all under its own permission, asked or
+   * not, and the choice of its request when it runs one.
+   *
+   * @param asksApproval whether its scope has the server ask
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  void anAgentActingAsItselfNeedsTheChoiceOfItsRequest(boolean asksApproval) {
+    actAsAgent();
+    lenient().when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(asksApproval);
+    lenient().when(mcpServerToolService.isApprovalGatedTool(TOOL_METHOD)).thenReturn(true);
+    coverByGrant();
+    assertTrue(toolCallback.call(TOOL_INPUT).contains("written [1, 2, 3]"));
+
+    ran = false;
+    lifeCycle.clearInvocations();
+    request.addHeader(TOOL_CONTEXT_PROPOSAL_ID_PARAM, "42");
+    clearInvocations(mcpToolGrantService);
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+    verify(mcpToolGrantService, never()).recordUse(any(), any());
+    verifyNotRun();
+
+    request.addHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "3");
+    assertWritten("[3]");
+  }
+
+  /**
+   * What an outside caller sends beside its call chooses nothing.
+   */
+  @Test
+  void anOutsideCallerChoosesNothing() {
+    request.removeHeader(TOOL_CONTEXT_ID_PARAM);
+    request.addHeader(TOOL_CONTEXT_ID_PARAM, "forged-context-id");
+    request.addHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "2");
+    when(mcpServerToolService.isRequireApproval(eq(TOOL_METHOD), any())).thenReturn(false);
+    assertWritten("[1, 2, 3]");
   }
 
   @Test
@@ -302,6 +445,17 @@ class McpToolItemsCallTest {
   }
 
   /**
+   * A request whose number can't be read is still one: its choice is missing.
+   */
+  @Test
+  void aRequestWithAnUnreadableNumberIsRefused() {
+    request.addHeader(TOOL_CONTEXT_PROPOSAL_ID_PARAM, "x");
+    lenient().when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant());
+    assertThrows(UserToolRefusedException.class, () -> toolCallback.call(TOOL_INPUT));
+    verifyNotRun();
+  }
+
+  /**
    * What the model writes in the arguments chooses nothing.
    */
   @Test
@@ -327,12 +481,13 @@ class McpToolItemsCallTest {
   @Test
   void aToolApprovedAsAWholeIsUnchanged() {
     when(mcpServerToolService.getItemsArgument(TOOL_NAME)).thenReturn(null);
+    onRun = () -> ran = true;
     request.addHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "all");
     when(mcpToolApprovalService.requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenReturn(true);
     String output = toolCallback.call(TOOL_INPUT);
     assertTrue(output.contains("nothing"), output);
     verifyNoItemsCard();
-    lifeCycle.verifyNoInteractions();
+    lifeCycle.verify(() -> RequestLifeCycle.restartTransaction(), never());
   }
 
   /**
@@ -352,6 +507,26 @@ class McpToolItemsCallTest {
     assertTrue(output.contains("written " + numbers), output);
   }
 
+  private void answerItemsCard(AcceptedItems acceptedItems) {
+    when(mcpToolApprovalService.requestItemsApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), eq(3)))
+      .thenReturn(acceptedItems);
+  }
+
+  /**
+   * Makes the call an agent account's, acting as itself.
+   */
+  private void actAsAgent() {
+    ConversationState.setCurrent(new ConversationState(new Identity(AGENT)));
+    when(userAcl.getUserIdentity(AGENT)).thenReturn(new Identity(AGENT));
+    request.addHeader(TOOL_CONTEXT_USER_NAME_PARAM, AGENT);
+    request.addHeader(TOOL_CONTEXT_ACTOR_KIND_PARAM, "AGENT");
+    request.addHeader(TOOL_CONTEXT_ACTOR_USER_NAME_PARAM, AGENT);
+    request.addHeader(TOOL_CONTEXT_ACTOR_AGENT_NAME_ID_PARAM, "EMAIL_ASSISTANT");
+    request.addHeader(TOOL_CONTEXT_AGENT_CHAIN_PARAM, "[\"EMAIL_ASSISTANT\"]");
+    request.addHeader(TOOL_CONTEXT_ORIGIN_PARAM, "PROPOSAL");
+    request.addHeader(TOOL_CONTEXT_AGENT_NAME_ID_PARAM, "agent-user:" + AGENT);
+  }
+
   private void coverByGrant() {
     when(mcpToolGrantService.findApplicableGrant(any(), any())).thenReturn(grant());
   }
@@ -361,7 +536,8 @@ class McpToolItemsCallTest {
   }
 
   private void verifyNotRun() {
-    lifeCycle.verifyNoInteractions();
+    assertFalse(ran);
+    lifeCycle.verify(() -> RequestLifeCycle.restartTransaction(), never());
   }
 
   private void verifyNoItemsCard() {

@@ -1302,8 +1302,28 @@ public class McpToolUtils {
    *         {@link #TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM} header
    */
   public static boolean hasAcceptedItemsHeader() {
+    return hasInternalHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM);
+  }
+
+  /**
+   * Tells whether the internal client says the current Tool call runs a
+   * request, whether or not {@link #getCurrentProposalId()} can read its
+   * number.
+   *
+   * @return true when the call came with the
+   *         {@link #TOOL_CONTEXT_PROPOSAL_ID_PARAM} header
+   */
+  public static boolean hasProposalHeader() {
+    return hasInternalHeader(TOOL_CONTEXT_PROPOSAL_ID_PARAM);
+  }
+
+  /**
+   * @param name a header's name
+   * @return whether the internal client sent it, whatever its value
+   */
+  private static boolean hasInternalHeader(String name) {
     HttpServletRequest request = getInternalToolCallRequest();
-    return request != null && request.getHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM) != null;
+    return request != null && request.getHeader(name) != null;
   }
 
   /**
