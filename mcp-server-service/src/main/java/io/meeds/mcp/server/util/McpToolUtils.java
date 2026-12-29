@@ -74,6 +74,7 @@ import org.exoplatform.services.organization.OrganizationService;
 import org.exoplatform.services.organization.UserProfile;
 import org.exoplatform.services.security.ConversationState;
 
+import io.meeds.mcp.server.constant.AnswerAudience;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.PrincipalKind;
 import io.meeds.mcp.server.model.ActingIdentity;
@@ -243,6 +244,13 @@ public class McpToolUtils {
    * that sends the legacy headers alone.
    */
   public static final String        TOOL_CONTEXT_SPACE_SCOPE_PARAM                 = "spaceScope";
+
+  /**
+   * Header of the internal client: who reads the answer the call is made for
+   * ({@link ActingIdentity#audience()}), absent when it isn't known. Read with
+   * the other acting-identity headers only.
+   */
+  public static final String        TOOL_CONTEXT_AUDIENCE_PARAM                    = "audience";
 
   /**
    * Header of the internal client: the id of the approved proposal the call
@@ -910,7 +918,8 @@ public class McpToolUtils {
                                                    parseAgentChain(request.getHeader(TOOL_CONTEXT_AGENT_CHAIN_PARAM)),
                                                    toEnum(Origin.class, request.getHeader(TOOL_CONTEXT_ORIGIN_PARAM)),
                                                    request.getHeader(TOOL_CONTEXT_AGENT_NAME_ID_PARAM),
-                                                   parseSpaceScope(request.getHeader(TOOL_CONTEXT_SPACE_SCOPE_PARAM)));
+                                                   parseSpaceScope(request.getHeader(TOOL_CONTEXT_SPACE_SCOPE_PARAM)),
+                                                   parseAudience(request.getHeader(TOOL_CONTEXT_AUDIENCE_PARAM)));
       if (actor.kind() == PrincipalKind.AGENT && !announcesItsOwnAgentUserScope(identity)) {
         throw new IllegalArgumentException("agent account '%s' announces the grant scope '%s' instead of its own".formatted(actor.username(),
                                                                                                                            identity.grantScope()));
@@ -961,6 +970,15 @@ public class McpToolUtils {
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException("The space scope '%s' isn't a space id".formatted(value), e);
     }
+  }
+
+  /**
+   * @param value the audience header, may be null
+   * @return who reads the answer, null when the header is absent
+   * @throws IllegalArgumentException when the header is present and names none
+   */
+  private static AnswerAudience parseAudience(String value) {
+    return value == null ? null : toEnum(AnswerAudience.class, value);
   }
 
   /**

@@ -49,6 +49,7 @@ import org.springframework.security.oauth2.server.resource.authentication.Bearer
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import io.meeds.mcp.server.constant.AnswerAudience;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.PrincipalKind;
 import io.meeds.mcp.server.model.ActingIdentity;
@@ -181,6 +182,60 @@ class McpToolUtilsActingIdentityTest {
 
     assertThat(identity).isEqualTo(ActingIdentity.external("mary"));
     assertThat(identity.spaceScope()).isNull();
+  }
+
+  /**
+   * The internal client's {@code audience} header is part of the identity it
+   * sends; without it the readers are unknown, a chat's included, and so are
+   * they with the legacy headers alone. Mutants: the header not read; an
+   * audience guessed from the origin.
+   */
+  @Test
+  void internalClientAudienceIsRead() {
+    authenticateAsBearer(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID,
+                         McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
+
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, USERNAME);
+    addIdentityHeaders(request, "USER", USERNAME, null, USERNAME, "[]", "CHAT", null);
+    request.addHeader("audience", "ASKER");
+    assertThat(McpToolUtils.getCurrentActingIdentity().audience()).isEqualTo(AnswerAudience.ASKER);
+
+    addIdentityHeaders(bindRequest(TOOL_CONTEXT_ID, USERNAME), "USER", USERNAME, null, USERNAME, "[]", "CHAT", null);
+    assertThat(McpToolUtils.getCurrentActingIdentity().audience()).isNull();
+
+    bindRequest(TOOL_CONTEXT_ID, USERNAME).addHeader("audience", "ASKER");
+    assertThat(McpToolUtils.getCurrentActingIdentity().audience()).isNull();
+  }
+
+  /**
+   * An audience that names none, or that an answer of the origin doesn't have,
+   * is refused, never read as unknown nor as the wider one.
+   */
+  @Test
+  void refusedAudienceHeadersThrow() {
+    authenticateAsBearer(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID,
+                         McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
+
+    for (String value : new String[] { "", "EVERYONE", "SPACE_MEMBERS" }) {
+      MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, USERNAME);
+      addIdentityHeaders(request, "USER", USERNAME, null, USERNAME, "[]", "CHAT", null);
+      request.addHeader("audience", value);
+      assertThatThrownBy(McpToolUtils::getCurrentActingIdentity).as(value).isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  /**
+   * An external client is read by its token's user alone, whatever audience it
+   * sends. Mutant: the header read outside the internal client's gate.
+   */
+  @Test
+  void externalClientCannotSetItsAudience() {
+    authenticateAsBearer("mary", "claude-desktop");
+    MockHttpServletRequest request = bindRequest(TOOL_CONTEXT_ID, USERNAME);
+    addIdentityHeaders(request, "USER", "mary", null, "mary", "[]", "SCHEDULE", null);
+    request.addHeader("audience", "SPACE_MEMBERS");
+
+    assertThat(McpToolUtils.getCurrentActingIdentity().audience()).isEqualTo(AnswerAudience.ASKER);
   }
 
   /**
