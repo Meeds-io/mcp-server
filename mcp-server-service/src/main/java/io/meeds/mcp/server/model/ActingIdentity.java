@@ -21,10 +21,12 @@ package io.meeds.mcp.server.model;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 
+import io.meeds.mcp.server.constant.AnswerAudience;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.PrincipalKind;
 
@@ -44,6 +46,11 @@ import io.meeds.mcp.server.constant.PrincipalKind;
  * reads for can see elsewhere. The limit is kept by every derivation of the
  * identity, and the origins that post their answer in a space
  * ({@link #READ_SCOPED_ORIGINS}) can't be built without it.
+ * <p>
+ * Who reads the answer, its {@link #audience()}, is stated by the entry point
+ * that knows it, and is null otherwise: a tool that needs it then tells
+ * nothing, since the origin alone doesn't say it ({@link Origin#CHAT} is also
+ * what a call with no known entry point gets).
  *
  * @param actor      the account that executes the call
  * @param onBehalfOf the person the work is for, null when an agent acts as
@@ -56,13 +63,30 @@ import io.meeds.mcp.server.constant.PrincipalKind;
  *                     {@value #SOURCE_SCOPE_SEPARATOR}; null for none
  * @param spaceScope  the id of the only space the call may reach, null when
  *                     the call isn't limited to a space
+ * @param audience   who reads the answer the call is made for, null when the
+ *                     entry point didn't state it
  */
 public record ActingIdentity(PrincipalRef actor,
                              String onBehalfOf,
                              List<String> chain,
                              Origin origin,
                              String grantScope,
-                             Long spaceScope) {
+                             Long spaceScope,
+                             AnswerAudience audience) {
+
+  /**
+   * The origins an audience can be stated for. An answer on a task isn't one:
+   * people outside the space may read it.
+   */
+  private static final Map<AnswerAudience, Set<Origin>> AUDIENCE_ORIGINS =
+                                                                         Map.of(AnswerAudience.ASKER,
+                                                                                Set.of(Origin.CHAT,
+                                                                                       Origin.EXTERNAL_MCP,
+                                                                                       Origin.DIRECT_MESSAGE),
+                                                                                AnswerAudience.SPACE_MEMBERS,
+                                                                                Set.of(Origin.MENTION,
+                                                                                       Origin.ROOM_MENTION,
+                                                                                       Origin.SCHEDULE));
 
   /**
    * The origins whose answer is posted in a space, read by every member of it,
@@ -105,13 +129,15 @@ public record ActingIdentity(PrincipalRef actor,
    * @param origin     what triggered the call
    * @param grantScope the standing-approval scope, or null
    * @param spaceScope  the only space the call may reach, or null
+   * @param audience   who reads the answer, or null when it isn't known
    * @throws IllegalArgumentException when a part is missing, a chain element
    *                                    is not an agent name id, a person acts
    *                                    for someone else, an agent account acts
    *                                    for a person, the space scope isn't a
    *                                    space id, or an origin of
    *                                    {@link #READ_SCOPED_ORIGINS} comes
-   *                                    without a space scope
+   *                                    without a space scope, or the audience
+   *                                    isn't one an answer of that origin has
    */
   public ActingIdentity {
     if (actor == null) {
@@ -129,12 +155,34 @@ public record ActingIdentity(PrincipalRef actor,
       throw new IllegalArgumentException("A space scope is a space id: %s isn't one".formatted(spaceScope));
     } else if (spaceScope == null && READ_SCOPED_ORIGINS.contains(origin)) {
       throw new IllegalArgumentException("A call of origin %s answers in a space, so it needs the space scope of that space".formatted(origin));
+    } else if (audience != null && !AUDIENCE_ORIGINS.get(audience).contains(origin)) {
+      throw new IllegalArgumentException("An answer of origin %s isn't read by %s".formatted(origin, audience));
     }
     for (String agentNameId : chain) {
       checkAgentNameId(agentNameId);
     }
     chain = List.copyOf(chain);
     grantScope = StringUtils.trimToNull(grantScope);
+  }
+
+  /**
+   * Builds an identity whose answer's readers aren't known.
+   *
+   * @param actor      the account that executes the call
+   * @param onBehalfOf the person the work is for, or null
+   * @param chain      the agents from the entry point to the calling one
+   * @param origin     what triggered the call
+   * @param grantScope the standing-approval scope, or null
+   * @param spaceScope  the only space the call may reach, or null
+   * @throws IllegalArgumentException as the canonical constructor does
+   */
+  public ActingIdentity(PrincipalRef actor,
+                        String onBehalfOf,
+                        List<String> chain,
+                        Origin origin,
+                        String grantScope,
+                        Long spaceScope) {
+    this(actor, onBehalfOf, chain, origin, grantScope, spaceScope, null);
   }
 
   /**
@@ -216,16 +264,31 @@ public record ActingIdentity(PrincipalRef actor,
 
   /**
    * @param username the user the external client's token names
-   * @return that user acting for themself through an external MCP client
+   * @return that user acting for themself through an external MCP client, who
+   *         alone reads its answer
    */
   public static ActingIdentity external(String username) {
-    return person(username, Origin.EXTERNAL_MCP);
+    return person(username, Origin.EXTERNAL_MCP).withAudience(AnswerAudience.ASKER);
+  }
+
+  /**
+   * States who reads the answer: for the entry point of a run only, the one
+   * that knows where the answer goes.
+   *
+   * @param readers who reads the answer, null when it isn't known
+   * @return the identity with that audience
+   * @throws IllegalArgumentException when an answer of this origin doesn't
+   *                                    have it
+   */
+  public ActingIdentity withAudience(AnswerAudience readers) {
+    return new ActingIdentity(actor, onBehalfOf, chain, origin, grantScope, spaceScope, readers);
   }
 
   /**
    * The only derivation of the chain: an agent appended at its end. The
-   * actor, the person the work is for, the origin and the space scope are
-   * kept, so an agent called by a limited one is limited the same way.
+   * actor, the person the work is for, the origin, the space scope and the
+   * audience are kept, so an agent called by a limited one is limited the same
+   * way.
    *
    * @param agentNameId the agent that now makes the calls
    * @return the identity with the agent appended, whose grant scope is that
@@ -237,7 +300,7 @@ public record ActingIdentity(PrincipalRef actor,
     checkAgentNameId(agentNameId);
     List<String> hops = new ArrayList<>(chain);
     hops.add(agentNameId);
-    return new ActingIdentity(actor, onBehalfOf, hops, origin, isSourceScope() ? grantScope : agentNameId, spaceScope);
+    return new ActingIdentity(actor, onBehalfOf, hops, origin, isSourceScope() ? grantScope : agentNameId, spaceScope, audience);
   }
 
   /**
@@ -245,7 +308,8 @@ public record ActingIdentity(PrincipalRef actor,
    * the origin was: a scope starting with {@value #SCHEDULE_SCOPE_PREFIX} is a
    * scheduled run, any other scope holding {@value #SOURCE_SCOPE_SEPARATOR}
    * another unattended source, and a bare agent name id leaves the origin as
-   * it is. The space scope is kept.
+   * it is. The space scope is kept, and the audience too unless the origin
+   * changes: the new entry point states its own.
    *
    * @param scope the grant scope, null for none
    * @return the identity with that scope and the origin it implies
@@ -257,7 +321,13 @@ public record ActingIdentity(PrincipalRef actor,
     } else if (StringUtils.contains(scope, SOURCE_SCOPE_SEPARATOR)) {
       scopeOrigin = Origin.SOURCE;
     }
-    return new ActingIdentity(actor, onBehalfOf, chain, scopeOrigin, scope, spaceScope);
+    return new ActingIdentity(actor,
+                              onBehalfOf,
+                              chain,
+                              scopeOrigin,
+                              scope,
+                              spaceScope,
+                              scopeOrigin == origin ? audience : null);
   }
 
   /**
