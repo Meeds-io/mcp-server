@@ -38,8 +38,11 @@ import org.springframework.util.Assert;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerResponse;
 
+import org.exoplatform.commons.cluster.ClusterNodeName;
+
 import io.meeds.mcp.server.service.McpServerToolService;
 import io.meeds.mcp.server.service.McpToolListingCache;
+import io.meeds.mcp.server.util.McpClusterNodeUtils;
 import io.meeds.mcp.server.util.McpToolArgumentUtils;
 
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
@@ -65,7 +68,8 @@ import tools.jackson.databind.json.JsonMapper;
  * in order to be able to override the MCP Tools Listing Handler. This will
  * allow to list the Tools switch the elected scope. It also wraps the
  * {@code tools/call} handler so that a {@code null} sent for an optional
- * argument is dropped before the SDK validates the arguments.
+ * argument is dropped before the SDK validates the arguments, and names this
+ * server in the ids of the sessions it opens in a cluster.
  */
 @Configuration
 @EnableConfigurationProperties({ McpServerProperties.class, McpServerStreamableHttpProperties.class })
@@ -232,14 +236,31 @@ public class McpServerToolListingHandlerConfiguration {
      */
     @Override
     public McpStreamableServerSession.McpStreamableServerSessionInit startSession(McpSchema.InitializeRequest initializeRequest) {
-      return new McpStreamableServerSession.McpStreamableServerSessionInit(new McpStreamableServerSession(UUID.randomUUID()
-                                                                                                              .toString(),
+      return new McpStreamableServerSession.McpStreamableServerSessionInit(new McpStreamableServerSession(newSessionId(),
                                                                                                           initializeRequest.capabilities(),
                                                                                                           initializeRequest.clientInfo(),
                                                                                                           requestTimeout,
                                                                                                           requestHandlers,
                                                                                                           notificationHandlers),
                                                                            this.initRequestHandler.handle(initializeRequest));
+    }
+
+    /**
+     * The id of a new session, which the client sends back in the
+     * {@code Mcp-Session-Id} header of each of its calls. The session is held by
+     * this server only, so in a cluster the id ends with this server's name,
+     * {@code <uuid>.<node name>}, for a load balancer to route those calls here
+     * as it does for the suffix of a {@code JSESSIONID}. The platform registers
+     * its node name component in a cluster only.
+     *
+     * @return {@code <uuid>.<node name>} when the server has a routable node
+     *         name, a plain random {@code UUID} otherwise
+     */
+    private String newSessionId() {
+      String sessionId = UUID.randomUUID().toString();
+      String nodeName = McpClusterNodeUtils.getNodeName(applicationContext.getBeanProvider(ClusterNodeName.class)
+                                                                          .getIfAvailable());
+      return nodeName != null && McpClusterNodeUtils.isRoutableNodeName(nodeName) ? sessionId + "." + nodeName : sessionId;
     }
 
     /**
