@@ -269,15 +269,17 @@ class McpToolItemsCallTest {
 
   /**
    * A card kept for later, or that nobody answered, writes nothing.
+   *
+   * @param kept whether the card was kept, not left unanswered
    */
-  @Test
-  void aCardWithoutAnAnswerRunsNothing() {
-    for (RuntimeException answer : List.of(new UserToolKeptException("kept"), new UserToolTimeoutException("late"))) {
-      doThrow(answer).when(mcpToolApprovalService)
-                     .requestItemsApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), anyInt());
-      assertThrows(answer.getClass(), () -> toolCallback.call(TOOL_INPUT));
-      verifyNotRun();
-    }
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  void aCardWithoutAnAnswerRunsNothing(boolean kept) {
+    RuntimeException answer = kept ? new UserToolKeptException("kept") : new UserToolTimeoutException("late");
+    doThrow(answer).when(mcpToolApprovalService)
+                   .requestItemsApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), anyInt());
+    assertThrows(answer.getClass(), () -> toolCallback.call(TOOL_INPUT));
+    verifyNotRun();
   }
 
   /**
