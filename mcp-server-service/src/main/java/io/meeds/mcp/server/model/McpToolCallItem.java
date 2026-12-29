@@ -22,8 +22,9 @@ package io.meeds.mcp.server.model;
  * One item of a call whose items the user accepts one by one, as the add-on
  * that ships the tool reads it now, for the card to show.
  *
- * @param heading the heading the item stands under, as the add-on read it; null
- *          when none does, or when the item can't be made
+ * @param heading the heading the item stands under, as the add-on read it; plain
+ *          text, never to be shown as HTML; null when none does, or when the
+ *          item can't be made
  * @param before what is there now, HTML; for an addition, what it follows
  * @param after what will be written, HTML
  * @param added whether it is added, what is there staying as it is
