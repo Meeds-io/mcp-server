@@ -590,6 +590,7 @@ class McpToolUtilsTest {
                                "<code>a*b*c</code>", "<img data_x=\"a_b*c*d\">", "<p>One</p>\n\n<p>Two</p>")) {
       assertEquals(text.trim(), McpToolUtils.inlineMarkdownToHtml(text).trim(), text);
     }
+    assertEquals("2. <strong>Cost</strong>", McpToolUtils.inlineMarkdownToHtml("2. **Cost**"), "the number stays, the stars are read");
   }
 
   @Test
