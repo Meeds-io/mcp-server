@@ -176,7 +176,7 @@ public class McpToolApprovalService {
    * stay as they are.
    */
   public static final String                   KEPT_RESULT    =
-                                                          "Tool execution kept for later. As LLM, tell the user in one short sentence that the action was not done and waits in « To decide » for their decision.";
+                                                          "Tool execution kept for later. As LLM, tell the user in one short sentence that the action was not done and waits in “To decide” for their decision.";
 
   /**
    * The answer of a call whose own answer was stopped (EXO-98324). Its first
