@@ -34,27 +34,46 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import io.meeds.mcp.server.plugin.McpServerOauthOpaqueTokenIntrospector;
+import io.meeds.mcp.server.service.McpToolApprovalService;
 import io.meeds.mcp.server.test.McpServiceIntegrationTestSupport;
 import io.meeds.oauth2.server.dao.OAuthClientAppDao;
 import io.meeds.oauth2.server.service.OAuthClientService;
 import io.meeds.oauth2.server.storage.OAuthClientStorage;
+import io.meeds.oauth2.server.test.IntegrationTestBaseTestApplication;
 
 /**
  * What the start of the MCP server relies on when two nodes save the same new
  * client: against the real client store, a save refused because the other node
  * inserted the client succeeds when tried again.
  */
+// The declarations of McpServerOAuthIntegrationTest, repeated: on this line a
+// second Spring context of the JVM gets no platform service
+@AutoConfigureMockMvc
+@Import({
+  McpServerOAuthIntegrationTest.TestMcpToolConfiguration.class,
+  IntegrationTestBaseTestApplication.class
+})
 @DisplayName("Saving a client that another node inserted meanwhile")
 class McpClientSaveRaceIntegrationTest extends McpServiceIntegrationTestSupport {
+
+  @MockitoBean
+  private McpToolApprovalService                mcpToolApprovalService;
+
+  @MockitoBean
+  private McpServerOauthOpaqueTokenIntrospector opaqueTokenIntrospector;
 
   @Autowired
   private OAuthClientService oAuthClientService;

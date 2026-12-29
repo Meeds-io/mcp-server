@@ -39,12 +39,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.commons.api.event.EventManager;
@@ -64,10 +67,13 @@ import org.exoplatform.settings.jpa.dao.SettingsDAO;
 import org.exoplatform.web.security.codec.CodecInitializer;
 import org.exoplatform.web.security.security.SecureRandomService;
 
+import io.meeds.mcp.server.plugin.McpServerOauthOpaqueTokenIntrospector;
 import io.meeds.mcp.server.service.McpInternalOAuthClientService;
+import io.meeds.mcp.server.service.McpToolApprovalService;
 import io.meeds.mcp.server.test.McpServiceIntegrationTestSupport;
 import io.meeds.oauth2.server.service.OAuthClientService;
 import io.meeds.oauth2.server.storage.OAuthClientStorage;
+import io.meeds.oauth2.server.test.IntegrationTestBaseTestApplication;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
@@ -88,8 +94,21 @@ import jakarta.persistence.EntityTransaction;
  * service itself; the initializer that saves the clients when a server starts is
  * in the web application, so the test saves a client the way it does.
  */
+// The declarations of McpServerOAuthIntegrationTest, repeated: on this line a
+// second Spring context of the JVM gets no platform service
+@AutoConfigureMockMvc
+@Import({
+  McpServerOAuthIntegrationTest.TestMcpToolConfiguration.class,
+  IntegrationTestBaseTestApplication.class
+})
 @DisplayName("One internal client secret for the installation")
 class McpInternalClientSecretIntegrationTest extends McpServiceIntegrationTestSupport {
+
+  @MockitoBean
+  private McpToolApprovalService                mcpToolApprovalService;
+
+  @MockitoBean
+  private McpServerOauthOpaqueTokenIntrospector opaqueTokenIntrospector;
 
   private static final Scope  SCOPE = Scope.APPLICATION.id("MCP_SERVER_INTERNAL_CLIENT");
 
