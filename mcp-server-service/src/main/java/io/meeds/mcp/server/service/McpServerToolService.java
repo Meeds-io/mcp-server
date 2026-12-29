@@ -90,6 +90,9 @@ public class McpServerToolService {
    */
   private static final String               AI_TOOL_UPGRADES_JSON_PATH    = "ai-tool-definition-upgrades.json";
 
+  private static final String               REQUIRED_APPROVAL_MESSAGE     =
+                                                                    "The approval of tool '%s' can't be switched off: its add-on keeps the tool approval-gated";
+
   private static final Context              AI_AGENT_CONTEXT              = Context.GLOBAL.id("AI_AGENT");
 
   /**
@@ -171,7 +174,10 @@ public class McpServerToolService {
   /**
    * Tells whether a tool call must be confirmed by the end user before it
    * runs. A tool marked as requiring approval only actually asks for one when
-   * the caller holds the approval scope.
+   * the caller holds the approval scope. Apart from this method, a call from
+   * an outside AI app to a tool that declares {@code approval_outside_chat}
+   * waits for an approval whatever its write scope (see
+   * {@link #isApprovalOutsideChatTool(String)}).
    *
    * @param methodName     the Java method name implementing the tool
    * @param authentication the current OAuth authentication
@@ -199,6 +205,19 @@ public class McpServerToolService {
   }
 
   /**
+   * Tells whether a call of the tool from an outside AI app, which carries no
+   * chat conversation, waits for its user's approval on the platform
+   * ({@code approval_outside_chat}, owned by the tool's add-on).
+   *
+   * @param methodName the tool's Java method name
+   * @return true when the tool is known and its definition declares it
+   */
+  public boolean isApprovalOutsideChatTool(String methodName) {
+    SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(methodName);
+    return toolDefinition != null && toolDefinition.isApprovalOutsideChat();
+  }
+
+  /**
    * Tells whether the caller's token carries the scope under which the user is
    * asked to approve write tools.
    *
@@ -217,7 +236,8 @@ public class McpServerToolService {
    * Tells whether an administrator marked a tool "always ask": every call
    * needs the user's approval on a card, no standing approval ever covers it,
    * and a caller that can't be asked (a token without the approval scope, such
-   * as an external MCP client's) is refused.
+   * as an external MCP client's) is refused, unless the call waits for its
+   * approval on the platform (see {@link #isApprovalOutsideChatTool(String)}).
    * <p>
    * Read from the database on every call, never from a node-local memo nor
    * from the setting cache, whose {@code get} answers null on a read failure
@@ -505,6 +525,9 @@ public class McpServerToolService {
    * @param requireApproval whether calls must be approved by the end user
    * @param disabled        whether the tool is withdrawn from the server
    * @return the updated tool definition
+   * @throws IllegalArgumentException when the approval is switched off for a
+   *           tool that waits for one outside the chat, before anything is
+   *           changed
    */
   @Synchronized
   public ToolDefinition updateToolDefinition(String toolName,
@@ -515,6 +538,9 @@ public class McpServerToolService {
                                              boolean disabled) {
     log.info("Update AI Agent Tool '{}'", toolName);
     SimpleToolDefinition existingToolDefinition = this.getToolDefinition(toolName);
+    if (!requireApproval && existingToolDefinition.isApprovalOutsideChat()) {
+      throw new IllegalArgumentException(REQUIRED_APPROVAL_MESSAGE.formatted(toolName));
+    }
     existingToolDefinition.setTitle(title);
     existingToolDefinition.setDescription(description);
     existingToolDefinition.setInputSchema(inputSchema);
@@ -676,10 +702,12 @@ public class McpServerToolService {
   /**
    * Builds the tool registry: every {@code ai-tool-definitions.json} on the
    * portal classpath, each entry overridden by its persisted version when one
-   * exists, then persisted back as the new reference set. The icon and the
-   * space scope are the add-on's, not the administrator's: they are always
-   * taken from the shipped file, so a booted instance applies a changed one at
-   * its next restart. A tool its file declares with a key this server does not
+   * exists, then persisted back as the new reference set. The icon, the space
+   * scope and {@code approval_outside_chat} are the add-on's, not the
+   * administrator's: they are always taken from the shipped file, so a booted
+   * instance applies a changed one at its next restart, and a tool that
+   * declares {@code approval_outside_chat} has its {@code require_approval}
+   * forced on after the merge. A tool its file declares with a key this server does not
    * know is left out of the registry, and its saved definition is persisted
    * back unchanged, so the administrator's values return with the tool once
    * the key is known. A persisted description and input schema are replaced by
@@ -721,6 +749,7 @@ public class McpServerToolService {
                                                                                                                                      toolDefinition,
                                                                                                                                      replacedDefinitions))
                                                                                                       .orElse(toolDefinition))
+                                                               .map(McpServerToolService::withApprovalOutsideChatGated)
                                                                .toList();
     Set<String> loadedToolNames = toolDefinitionList.stream().map(SimpleToolDefinition::getName).collect(Collectors.toSet());
     leftOutSavedDefinitions = savedDefinitions.stream()
@@ -747,27 +776,46 @@ public class McpServerToolService {
   }
 
   /**
-   * Gives a persisted definition the icon, the space scope and the
-   * {@code readOnlyHint} of its shipped file, keeping every value the
-   * administrator may have edited. The hint tells a read from a write for a
+   * Gives a persisted definition the icon, the space scope, the
+   * {@code readOnlyHint} and {@code approval_outside_chat} of its shipped file,
+   * keeping every value the administrator may have edited. The hint tells a read from a write for a
    * call limited to a space, which is checked against the shipped space scope,
    * so both come from the same file. A space scope or a hint the file no
    * longer declares is dropped from the persisted copy too.
    *
    * @param savedDefinition   the persisted definition
    * @param shippedDefinition the definition read from the add-on's file
-   * @return the persisted definition, with the shipped icon, space scope and
-   *         read-only hint
+   * @return the persisted definition, with the shipped icon, space scope,
+   *         read-only hint and {@code approval_outside_chat}
    */
   private SimpleToolDefinition withShippedAddonFields(SimpleToolDefinition savedDefinition,
                                                       SimpleToolDefinition shippedDefinition) {
     savedDefinition.setIcon(shippedDefinition.getIcon());
     savedDefinition.setSpaceScope(shippedDefinition.getSpaceScope());
+    savedDefinition.setApprovalOutsideChat(shippedDefinition.isApprovalOutsideChat());
     savedDefinition.setAnnotations(withReadOnlyHint(savedDefinition.getAnnotations(),
                                                     shippedDefinition.getAnnotations() == null ? null :
                                                                                                shippedDefinition.getAnnotations()
                                                                                                                 .readOnlyHint()));
     return savedDefinition;
+  }
+
+  /**
+   * Keeps a tool that waits for an approval outside the chat approval-gated,
+   * over the persisted copy: every reader of {@code require_approval} then
+   * sees it gated, and an administrator's edit can't switch off the approval
+   * an outside AI app's own call to it waits for (see the
+   * {@code approval_outside_chat} field of {@link SimpleToolDefinition}).
+   *
+   * @param definition a definition of the registry
+   * @return the definition, requiring an approval when it declares
+   *         {@code approval_outside_chat}
+   */
+  private static SimpleToolDefinition withApprovalOutsideChatGated(SimpleToolDefinition definition) {
+    if (definition.isApprovalOutsideChat()) {
+      definition.setRequireApproval(true);
+    }
+    return definition;
   }
 
   /**
