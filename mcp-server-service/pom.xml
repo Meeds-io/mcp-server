@@ -44,6 +44,13 @@
       <scope>provided</scope>
     </dependency>
 
+    <!-- Commons (cluster node name) -->
+    <dependency>
+      <groupId>io.meeds.commons</groupId>
+      <artifactId>commons-component-common</artifactId>
+      <scope>provided</scope>
+    </dependency>
+
     <!-- Spring additional dependencies -->
     <dependency>
       <groupId>org.springframework.ai</groupId>
