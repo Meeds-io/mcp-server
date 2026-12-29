@@ -26,6 +26,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
+import io.meeds.mcp.server.model.McpToolCallItem;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
@@ -96,6 +97,33 @@ public class McpToolPrecheckService {
         throw new McpToolPrecheckRefusedException(NOT_CHECKED.formatted(toolName));
       }
     }
+  }
+
+  /**
+   * Reads the items of a call the user accepts one by one, for its card. One
+   * that fails leaves the card without them: it then offers nothing to accept.
+   *
+   * @param toolName  the MCP tool name
+   * @param arguments the call arguments as the tool receives them, null when
+   *                    the call input isn't a JSON object
+   * @param reader    the user who reads the card
+   * @return the items, null when no precheck tells them
+   */
+  public List<McpToolCallItem> getItems(String toolName, Map<String, Object> arguments, String reader) {
+    if (arguments == null) {
+      return null; // NOSONAR no items isn't an empty list of them
+    }
+    for (McpToolCallPrecheck precheck : getPrechecks(toolName)) {
+      try {
+        List<McpToolCallItem> items = precheck.getItems(toolName, arguments, reader);
+        if (items != null) {
+          return items;
+        }
+      } catch (RuntimeException e) {
+        log.warn("Precheck '{}' couldn't tell the items of a call of tool '{}'", precheck, toolName, e);
+      }
+    }
+    return null; // NOSONAR as above
   }
 
   /**
