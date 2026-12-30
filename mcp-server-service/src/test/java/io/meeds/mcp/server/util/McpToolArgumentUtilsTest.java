@@ -34,10 +34,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
+import io.modelcontextprotocol.json.schema.jackson3.DefaultJsonSchemaValidator;
+
 import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpRequestHandler;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
+import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.util.ToolInputValidator;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -192,23 +196,171 @@ class McpToolArgumentUtilsTest {
   }
 
   /**
-   * Without any {@code null} argument, the tool is not resolved and the
-   * parameters are handed over as is.
+   * A call whose arguments already have their declared names, with no
+   * {@code null} and no string of digits, resolves the tool and is handed over
+   * as is, the same instance. Mutant: a copy handed over anyway.
    */
   @Test
-  void wrappedHandlerSkipsResolutionWithoutNullArgument() {
+  void wrappedHandlerKeepsTheParamsWhenNothingChanges() {
     AtomicReference<Object> received = new AtomicReference<>();
     AtomicInteger resolutions = new AtomicInteger();
     McpRequestHandler<String> handler = McpToolArgumentUtils.withNormalizedArguments(recording(received), name -> {
       resolutions.incrementAndGet();
       return Mono.just(tool(name));
     });
-    Map<String, Object> params = params(arguments(SUMMARY, "Meeting", SPACE_ID, 42));
+    Map<String, Object> params = params(arguments(SUMMARY, "Meeting 2", SPACE_ID, 42));
+
+    handler.handle(null, params).block();
+
+    assertSame(params, received.get());
+    assertEquals(1, resolutions.get());
+  }
+
+  /**
+   * A call without arguments does not resolve the tool, and is handed over as
+   * is. Mutant: every call resolves the tool.
+   */
+  @Test
+  void wrappedHandlerSkipsResolutionWithoutArguments() {
+    AtomicReference<Object> received = new AtomicReference<>();
+    AtomicInteger resolutions = new AtomicInteger();
+    McpRequestHandler<String> handler = McpToolArgumentUtils.withNormalizedArguments(recording(received), name -> {
+      resolutions.incrementAndGet();
+      return Mono.just(tool(name));
+    });
+    Map<String, Object> params = params(new HashMap<>());
 
     handler.handle(null, params).block();
 
     assertSame(params, received.get());
     assertEquals(0, resolutions.get());
+  }
+
+  /**
+   * The wrapper gives an argument sent under its other spelling under its
+   * declared name before the SDK's handler reads it. Mutant: the arguments
+   * handed over under the names sent.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void wrappedHandlerGivesTheDeclaredNames() {
+    AtomicReference<Object> received = new AtomicReference<>();
+    McpRequestHandler<String> handler = McpToolArgumentUtils.withNormalizedArguments(recording(received),
+                                                                                     name -> Mono.just(tool(name)));
+
+    handler.handle(null, params(arguments(SUMMARY, "Meeting", "spaceId", 42))).block();
+
+    assertEquals(Map.of(SUMMARY, "Meeting", SPACE_ID, 42), ((Map<String, Object>) received.get()).get("arguments"));
+  }
+
+  /**
+   * An argument sent under its other spelling is renamed before the
+   * {@code null} optional arguments are dropped and the strings of digits
+   * turned: a {@code null} under the other spelling is dropped as omitted,
+   * and digits under it become a number under the declared name. Mutant: the
+   * rename made after the drop and the turn, which keeps the {@code null} and
+   * the string under the declared name.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void otherSpellingIsRenamedBeforeTheNormalisation() {
+    Map<String, Object> dropped = (Map<String, Object>) ((Map<String, Object>) McpToolArgumentUtils.normalizeParameters(INPUT_SCHEMA,
+                                                                                                                       params(arguments(SUMMARY,
+                                                                                                                                        "Meeting",
+                                                                                                                                        "spaceId",
+                                                                                                                                        null)))).get("arguments");
+    Map<String, Object> turned = (Map<String, Object>) ((Map<String, Object>) McpToolArgumentUtils.normalizeParameters(INPUT_SCHEMA,
+                                                                                                                      params(arguments(SUMMARY,
+                                                                                                                                       "Meeting",
+                                                                                                                                       "spaceId",
+                                                                                                                                       "7")))).get("arguments");
+
+    assertEquals(Map.of(SUMMARY, "Meeting"), dropped);
+    assertEquals(Map.of(SUMMARY, "Meeting", SPACE_ID, 7L), turned);
+  }
+
+  /**
+   * A call that gives one argument under two of its spellings is left as it
+   * is: nothing renamed, no {@code null} dropped, for the server to refuse
+   * it. Mutants: the duplicate renamed anyway, one value then winning; the
+   * {@code null} dropped, which leaves one spelling and runs the call.
+   */
+  @Test
+  void argumentGivenTwiceIsLeftAsItIs() {
+    Map<String, Object> params = params(arguments(SPACE_ID, null, "spaceId", 12));
+
+    assertSame(params, McpToolArgumentUtils.normalizeParameters(INPUT_SCHEMA, params));
+    assertTrue(McpToolArgumentUtils.givesAnArgumentTwice(INPUT_SCHEMA, arguments(SPACE_ID, 1, "spaceId", 2)));
+  }
+
+  /**
+   * Two declared names the tool method receives as one, or a name matching
+   * two declared ones, give one argument twice; a wider spelling matches no
+   * declared name. Mutants: the duplicates keyed on the declared name only;
+   * a name matching two declared ones taken as the first; the names compared
+   * once both are renamed to camel case.
+   */
+  @Test
+  void foldedNamesAndWiderSpellings() {
+    Map<String, Object> folded = Map.of("properties", Map.of("content", Map.of(), "content_", Map.of()));
+    Map<String, Object> twoMatches = Map.of("properties", Map.of("note_id", Map.of(), "noteId_", Map.of()));
+
+    assertTrue(McpToolArgumentUtils.givesAnArgumentTwice(folded, arguments("content", "a", "content_", "b")));
+    assertEquals(List.of("noteId_", "note_id"), McpToolArgumentUtils.matchingDeclaredNames("noteId", List.of("note_id", "noteId_")));
+    assertTrue(McpToolArgumentUtils.givesAnArgumentTwice(twoMatches, Map.of("noteId", 1)));
+    assertTrue(McpToolArgumentUtils.matchingDeclaredNames("space_id_", List.of(SPACE_ID)).isEmpty());
+    assertTrue(McpToolArgumentUtils.matchingDeclaredNames("space__id", List.of(SPACE_ID)).isEmpty());
+    assertEquals(List.of(SPACE_ID), McpToolArgumentUtils.matchingDeclaredNames("spaceId", List.of(SPACE_ID)));
+    assertFalse(McpToolArgumentUtils.givesAnArgumentTwice(INPUT_SCHEMA, Map.of("spaceId", 1)));
+  }
+
+  /**
+   * An argument matching no declared name is left as it is, for the server
+   * to refuse, and a schema without {@code properties} renames nothing.
+   */
+  @Test
+  void unknownNamesAndSchemasWithoutPropertiesRenameNothing() {
+    Map<String, Object> arguments = arguments(SUMMARY, "Meeting", UNKNOWN, 1);
+
+    assertSame(arguments, McpToolArgumentUtils.renameToDeclaredNames(INPUT_SCHEMA, arguments));
+    Map<String, Object> otherSpelling = arguments(SUMMARY, "Meeting", "spaceId", 1);
+    assertSame(otherSpelling, McpToolArgumentUtils.renameToDeclaredNames(Map.of("type", "object"), otherSpelling));
+  }
+
+  /**
+   * The SDK's own validation reads the renamed call: a required argument sent
+   * under its other spelling passes it, and a value of the wrong type sent
+   * under the other spelling of an optional argument is refused by it. Mutant:
+   * no rename, which the validation refuses as a missing required argument
+   * and lets the wrong type through.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void theSdksValidationReadsTheDeclaredNames() {
+    Map<String, Object> requiredSchema = Map.of("type",
+                                                "object",
+                                                "properties",
+                                                Map.of(SUMMARY, Map.of("type", "string"), SPACE_ID, Map.of("type", "integer")),
+                                                "required",
+                                                List.of(SPACE_ID));
+    McpSchema.Tool requiredTool = McpSchema.Tool.builder(TOOL_NAME, requiredSchema).build();
+    DefaultJsonSchemaValidator validator = new DefaultJsonSchemaValidator();
+
+    Map<String, Object> required = (Map<String, Object>) ((Map<String, Object>) McpToolArgumentUtils.normalizeParameters(requiredSchema,
+                                                                                                                        params(arguments(SUMMARY,
+                                                                                                                                         "Meeting",
+                                                                                                                                         "spaceId",
+                                                                                                                                         5)))).get("arguments");
+    Map<String, Object> wrongType = (Map<String, Object>) ((Map<String, Object>) McpToolArgumentUtils.normalizeParameters(INPUT_SCHEMA,
+                                                                                                                         params(arguments(SUMMARY,
+                                                                                                                                          "Meeting",
+                                                                                                                                          "spaceId",
+                                                                                                                                          "abc")))).get("arguments");
+
+    CallToolResult requiredResult = ToolInputValidator.validate(requiredTool, required, true, validator);
+    CallToolResult wrongTypeResult = ToolInputValidator.validate(tool(TOOL_NAME), wrongType, true, validator);
+    assertTrue(requiredResult == null || !Boolean.TRUE.equals(requiredResult.isError()), String.valueOf(requiredResult));
+    assertTrue(wrongTypeResult != null && Boolean.TRUE.equals(wrongTypeResult.isError()), String.valueOf(wrongTypeResult));
   }
 
   /**
@@ -316,26 +468,6 @@ class McpToolArgumentUtilsTest {
     Map<String, Object> receivedArguments = (Map<String, Object>) ((Map<String, Object>) received.get()).get("arguments");
     assertEquals(42L, receivedArguments.get(SPACE_ID));
     assertEquals("Meeting", receivedArguments.get(SUMMARY));
-  }
-
-  /**
-   * Strings that hold no digits only do not make the wrapper resolve the
-   * tool.
-   */
-  @Test
-  void wrappedHandlerSkipsResolutionForOrdinaryStrings() {
-    AtomicReference<Object> received = new AtomicReference<>();
-    AtomicInteger resolutions = new AtomicInteger();
-    McpRequestHandler<String> handler = McpToolArgumentUtils.withNormalizedArguments(recording(received), name -> {
-      resolutions.incrementAndGet();
-      return Mono.just(tool(name));
-    });
-    Map<String, Object> params = params(arguments(SUMMARY, "Meeting 2", SPACE_ID, 42));
-
-    handler.handle(null, params).block();
-
-    assertSame(params, received.get());
-    assertEquals(0, resolutions.get());
   }
 
   /**
