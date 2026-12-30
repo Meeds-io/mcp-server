@@ -636,8 +636,11 @@ public class McpToolApprovalService {
   /**
    * Sends the caller the progress of a waiting call, when its request carried
    * a progress token: the seconds elapsed out of the seconds of the wait. A
-   * client may reset its own timeout on it; a send that fails, the caller
-   * having gone, never ends the wait.
+   * client may reset its own timeout on it. When the caller has gone, the
+   * streamable transport catches the failed send and logs it as an error, once
+   * per notification, and completes it normally: the wait goes on, and the
+   * next notification is sent, and logged, again. The catch below sees only a
+   * failure before the transport.
    *
    * @param toolContext the call's tool context, may be null
    * @param elapsed     the milliseconds waited so far

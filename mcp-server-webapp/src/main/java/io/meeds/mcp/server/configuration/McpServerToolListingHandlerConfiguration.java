@@ -289,10 +289,12 @@ public class McpServerToolListingHandlerConfiguration {
      *         by {@link #toolsListRequestHandler()}, and {@code tools/call}
      *         wrapped by
      *         {@link McpToolArgumentUtils#wrapToolsCallHandler} so that
-     *         the SDK's input validation, and then the tool, receive no
-     *         {@code null} for an argument the tool's schema declares
-     *         optional, and a number for a string of digits sent for an
-     *         argument it declares numeric
+     *         the SDK's input validation, and then the tool, receive every
+     *         argument under the name the tool's schema declares, no
+     *         {@code null} for an argument it declares optional, and a
+     *         number for a string of digits sent for an argument it declares
+     *         numeric; a call that gives one argument twice, or a name the
+     *         schema doesn't declare, reaches them as sent
      */
     private Map<String, McpRequestHandler<?>> retrieveRequestHandlers(DefaultMcpStreamableServerSessionFactory sessionFactory) {
       Map<String, McpRequestHandler<?>> handlers = new HashMap<>(getField(sessionFactory, "requestHandlers"));
