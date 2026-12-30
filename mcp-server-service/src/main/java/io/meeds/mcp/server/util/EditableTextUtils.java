@@ -222,7 +222,8 @@ public final class EditableTextUtils {
    * @return its paragraphs and its lists in HTML, its line breaks kept
    */
   private static String plainTextToHtml(String text) {
-    String typed = StringUtils.strip(text.replace("\r\n", "\n").replace('\r', '\n'), "\n");
+    // a pasted form feed or vertical tab is a space: a text that holds one in HTML isn't edited
+    String typed = StringUtils.strip(text.replace("\r\n", "\n").replace('\r', '\n').replace('\f', ' ').replace('\u000B', ' '), "\n");
     return splitBlocks(typed).stream().map(EditableTextUtils::blockToHtml).collect(Collectors.joining());
   }
 
@@ -360,16 +361,11 @@ public final class EditableTextUtils {
       case "/ul" -> endList();
       case "li" -> startItem();
       case "/li" -> endItem();
-      default -> readBreak();
+      default -> {
+        shown.append('\n');
+        yield true;
+      }
       };
-    }
-
-    /**
-     * @return whether a line break is read here: between two items, it isn't
-     */
-    private boolean readBreak() {
-      shown.append('\n');
-      return !inList || inItem;
     }
 
     /**
@@ -396,7 +392,7 @@ public final class EditableTextUtils {
      * @return whether an item may start here, with no text before it
      */
     private boolean startItem() {
-      boolean started = inList && !inItem && StringUtils.isBlank(shown);
+      boolean started = inList && !inItem && showsNothing();
       shown.setLength(0);
       inItem = true;
       return started;
@@ -419,7 +415,7 @@ public final class EditableTextUtils {
      * @return whether a list ends here, with no text after its last item
      */
     private boolean endList() {
-      boolean ended = inList && !inItem && StringUtils.isBlank(shown);
+      boolean ended = inList && !inItem && showsNothing();
       if (!items.isEmpty()) {
         blocks.add(String.join("\n", items));
       }
@@ -435,12 +431,20 @@ public final class EditableTextUtils {
      * @return whether it could be read
      */
     private boolean endParagraph() {
-      boolean empty = StringUtils.strip(shown.toString(), " ").isEmpty();
+      boolean empty = showsNothing();
       String paragraph = readShown();
       if (!empty && paragraph != null) {
         blocks.add(paragraph);
       }
       return paragraph != null;
+    }
+
+    /**
+     * @return whether nothing but spaces was read since the last tag of a
+     *         block: a wide space and a line break are shown
+     */
+    private boolean showsNothing() {
+      return StringUtils.strip(shown.toString(), " ").isEmpty();
     }
 
     /**

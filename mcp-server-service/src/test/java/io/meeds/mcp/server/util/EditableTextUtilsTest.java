@@ -100,7 +100,8 @@ class EditableTextUtilsTest {
       "<ol><li>a</li></ol>", "<ul class=\"x\"><li>a</li></ul>", "<ul>a<li>b</li></ul>", "<ul><li>a</li>b</ul>", "<ul><br><li>a</li></ul>",
       "<ul><li>a<li>b</ul>", "<ul><li>a</ul>", "<ul><li>a</li>", "<ul><li>a", "<li>a</li>", "a</li>", "a</ul>", "<p>a</p></ul>",
       "<ul><li><li>a</li></ul>", "<ul><li>a</li><li></ul>", "<ul><p>a</p></ul>",
-      "<p>a<ul><li>b</li></ul></p>", "<ul><li>a&#10;b</li></ul>", "<ul><li>a&#32;&#32;b</li></ul>" })
+      "<p>a<ul><li>b</li></ul></p>", "<ul><li>a&#10;b</li></ul>", "<ul><li>a&#32;&#32;b</li></ul>",
+      "<ul>\u2003<li>a</li></ul>", "<ul><li>a</li>\u2003</ul>", "<ul><li>\u000Ba</li></ul>" })
   void anotherListIsNotEdited(String html) {
     assertNull(toPlainText(HTML_FORMAT, html));
   }
@@ -114,6 +115,14 @@ class EditableTextUtilsTest {
       assertEquals("<p>Hello,</p><ul><li>a</li><li>- b</li></ul><p>Bye<br>-c<br>- <br>d - e</p>",
                    toToolText(format, "Hello,\r\n- a\r\n  -  - b\r\nBye\n-c\n- \nd - e"));
       assertEquals("<ul><li>a</li></ul><p><br></p><ul><li>b</li></ul>", toToolText(format, "- a\n\n\n- b"));
+    }
+  }
+
+  /** A form feed or a vertical tab, pasted: a space, the same at each edit. */
+  @Test
+  void aPastedControlSpaceIsASpace() {
+    for (String space : new String[] { "\f", "\u000B" }) {
+      assertEquals("<ul><li>a b</li></ul>", toToolText(HTML_FORMAT, "-" + space + "a" + space + "b"));
     }
   }
 
