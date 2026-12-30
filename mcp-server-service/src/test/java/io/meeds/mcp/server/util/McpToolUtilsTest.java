@@ -64,6 +64,7 @@ import org.exoplatform.services.organization.OrganizationService;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 
+import io.meeds.mcp.server.model.AcceptedItems;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.ToolDefinitionUpgrade;
 import io.meeds.mcp.server.model.ToolDefinitionMethods;
@@ -296,6 +297,30 @@ class McpToolUtilsTest {
     assertNull(McpToolUtils.getCurrentProposalId());
     assertNull(McpToolUtils.getCurrentProposalApprover());
     assertNull(McpToolUtils.getCurrentRunId());
+  }
+
+  /**
+   * Which items are accepted comes from the internal client only, and a value
+   * that can't be read is never all of them (EXO-98465).
+   */
+  @Test
+  void acceptedItemsHeader_isReadFromTheInternalClientOnly() {// NOSONAR
+    authenticateAsInternalClient();
+    MockHttpServletRequest request = bindRequestWithTurnId(null);
+    assertNull(McpToolUtils.getAcceptedItemsHeader());
+    request.addHeader(McpToolUtils.TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, " 3,1 ");
+    assertEquals(List.of(1, 3), McpToolUtils.getAcceptedItemsHeader().numbers());
+
+    authenticateAsBearer(USERNAME, "an-external-app");
+    assertNull(McpToolUtils.getAcceptedItemsHeader());
+    authenticateAs(USERNAME);
+    assertNull(McpToolUtils.getAcceptedItemsHeader());
+
+    authenticateAsInternalClient();
+    bindRequestWithTurnId(null).addHeader(McpToolUtils.TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "all");
+    assertEquals(AcceptedItems.ALL, McpToolUtils.getAcceptedItemsHeader());
+    bindRequestWithTurnId(null).addHeader(McpToolUtils.TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "true");
+    assertNull(McpToolUtils.getAcceptedItemsHeader());
   }
 
   private static void bindRequestWithApproval(String proposalId, String approvedBy, String runId) {
@@ -540,6 +565,32 @@ class McpToolUtilsTest {
   @Test
   void markdownToHtml_nullInput_returnsOriginalViaCatch() {// NOSONAR
     assertNull(McpToolUtils.markdownToHtml(null));
+  }
+
+  @Test
+  void inlineMarkdownToHtml_rendersWhatIsWithinALine() {// NOSONAR
+    assertEquals("<strong>One</strong> <em>two</em> <code>three</code>", McpToolUtils.inlineMarkdownToHtml("**One** *two* `three`"));
+    assertEquals("See <a href=\"/n/1\">the note</a>.", McpToolUtils.inlineMarkdownToHtml("See [the note](/n/1)."));
+    assertEquals("<b>One</b><br>two &amp; <a href=\"/n/1\">three</a>",
+                 McpToolUtils.inlineMarkdownToHtml("<b>One</b><br>two & <a href=\"/n/1\">three</a>"));
+    assertEquals("<p>One</p>\n<p>Two</p>", McpToolUtils.inlineMarkdownToHtml("One\n\nTwo"));
+    assertEquals("<code>a*b_c</code> <a href=\"/a_b\">x</a>", McpToolUtils.inlineMarkdownToHtml("`a*b_c` [x](/a_b)"));
+    assertEquals("<strong>10*20</strong>", McpToolUtils.inlineMarkdownToHtml("**10*20**"));
+    assertNull(McpToolUtils.inlineMarkdownToHtml(null));
+  }
+
+  /**
+   * A mark that starts a line is a part of the text there: read as a list or a
+   * title, « 2. Cost » would lose its number unsaid.
+   */
+  @Test
+  void inlineMarkdownToHtml_losesNoWord() {// NOSONAR
+    for (String text : List.of("2. Cost", "- Cost", "# Cost", "    Cost: 5 * 3 * 2", "snake_case_name", "---", "[Note]: see", "[Note]: see\nthe plan",
+                               "Size 10*20*30 cm", "a*b and c*d", "C:\\_build", "\\\\srv\\docs", "__init__.py", "_draft_", "2*(3+4)*5",
+                               "<code>a*b*c</code>", "<img data_x=\"a_b*c*d\">", "<p>One</p>\n\n<p>Two</p>")) {
+      assertEquals(text.trim(), McpToolUtils.inlineMarkdownToHtml(text).trim(), text);
+    }
+    assertEquals("2. <strong>Cost</strong>", McpToolUtils.inlineMarkdownToHtml("2. **Cost**"), "the number stays, the stars are read");
   }
 
   @Test

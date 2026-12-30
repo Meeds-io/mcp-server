@@ -18,6 +18,9 @@
  */
 package io.meeds.mcp.server.service;
 
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACCEPTED_ITEMS_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_CHOICE_MISSING_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ITEM_COUNT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACTOR_KIND_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_CHAIN_PARAM;
@@ -57,6 +60,7 @@ import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -84,6 +88,7 @@ import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 import io.meeds.common.ContainerTransactional;
 import io.meeds.mcp.server.constant.McpToolApprovalState;
 import io.meeds.mcp.server.constant.UserToolRequestType;
+import io.meeds.mcp.server.model.AcceptedItems;
 import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
@@ -94,8 +99,10 @@ import io.meeds.mcp.server.model.StoppedAnswer;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
+import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolApprovalStore;
@@ -112,7 +119,11 @@ import lombok.extern.slf4j.Slf4j;
  * Asks the user to approve a tool call on a card in their chat, and waits for
  * the answer. The answer travels over CometD as {@code answer:<id>:<true|false>},
  * {@code answer:<id>:keep} to keep the card for later, or, for "Always allow",
- * {@code answer:<id>:always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>}.
+ * {@code answer:<id>:always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>}. On a card
+ * whose items are accepted one by one (EXO-98465), a yes names them:
+ * {@code answer:<id>:items:<1,3>}, followed by
+ * {@code :always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>} for "Always allow". A
+ * yes that doesn't, as a page opened before an upgrade sends, approves nothing.
  * Only the client subscribed as the requesting user may answer, the first
  * answer wins, and an "Always allow" answer creates its standing approval
  * once, from the pending call the server recorded.
@@ -145,6 +156,19 @@ public class McpToolApprovalService {
   private static final double                  MILLIS_PER_SECOND             = 1000d;
 
   private static final String                  KEEP_ANSWER    = "keep";
+
+  private static final String                  ITEMS_ANSWER   = "items";
+
+  /**
+   * The answer the model reads when a yes doesn't say which items it accepts,
+   * on a card that asks it.
+   */
+  static final String                          CHOICE_MISSING_RESULT =
+                                                                     "Not executed: the answer on the card didn't say which changes are accepted, so nothing was written. As LLM, make no other call for this action, and tell the user in one short sentence to reload the page and ask again.";
+
+  /** The answer the model reads when the user denied the call. */
+  static final String                          DENIED_RESULT  =
+                                                             "Tool execution aborted. As LLM, give an answer to the User: 'You denied the execution thus ...'.";
 
   /**
    * The answer the model reads for a card kept for later. ai's
@@ -303,7 +327,101 @@ public class McpToolApprovalService {
                                  McpToolGrantRequest grantRequest,
                                  boolean grantable,
                                  McpToolGrantConstraint offeredConstraint) {
+    return waitForAnswer(id,
+                         conversationId,
+                         turnId,
+                         toolName,
+                         toolInput,
+                         username,
+                         grantRequest,
+                         grantable,
+                         offeredConstraint,
+                         0).isApproved();
+  }
+
+  /**
+   * Asks the user which items of a call are accepted, on a card as
+   * {@link #requestApproval} shows, and waits for the answer. A yes that names
+   * no item, or one the call doesn't have, approves nothing and creates no
+   * standing approval. The answer is the only word on this call: a call that
+   * came with its accepted items isn't asked for them again, and is approved as
+   * a whole by {@link #requestApproval}.
+   *
+   * @param id                the call identifier
+   * @param conversationId    the chat conversation showing the card
+   * @param turnId            the chat turn that started the call, may be null
+   * @param toolName          the tool name shown on the card
+   * @param toolInput         the call input shown on the card
+   * @param username          the user asked
+   * @param grantRequest      the call as the server resolved it
+   * @param grantable         whether the card may offer "Always allow"
+   * @param offeredConstraint the argument limit the card may offer, or null
+   * @param itemCount         how many items the call has, 1 at least
+   * @return the accepted items, by their numbers, never null
+   * @throws UserToolDeniedException when the user denied the call
+   * @throws UserToolRefusedException when a yes doesn't say rightly which items
+   *           it accepts
+   * @throws UserToolKeptException when the user kept the card for later
+   * @throws UserToolStoppedException when the answer the call was made for was
+   *           stopped, before the card or while it waited
+   */
+  public AcceptedItems requestItemsApproval(String id, // NOSONAR
+                                            String conversationId,
+                                            String turnId,
+                                            String toolName,
+                                            String toolInput,
+                                            String username,
+                                            McpToolGrantRequest grantRequest,
+                                            boolean grantable,
+                                            McpToolGrantConstraint offeredConstraint,
+                                            int itemCount) {
+    if (itemCount < 1) {
+      throw new IllegalArgumentException("A card whose items are accepted one by one needs at least one");
+    }
+    UserToolApprovalAnswer approvalAnswer = waitForAnswer(id,
+                                                          conversationId,
+                                                          turnId,
+                                                          toolName,
+                                                          toolInput,
+                                                          username,
+                                                          grantRequest,
+                                                          grantable,
+                                                          offeredConstraint,
+                                                          itemCount);
+    if (!approvalAnswer.isApproved()) {
+      throw new UserToolDeniedException(DENIED_RESULT);
+    }
+    return approvalAnswer.getAcceptedItems();
+  }
+
+  /**
+   * Sends a card and waits for its answer.
+   *
+   * @param id                the call identifier
+   * @param conversationId    the chat conversation showing the card
+   * @param turnId            the chat turn that started the call, may be null
+   * @param toolName          the tool name shown on the card
+   * @param toolInput         the call input shown on the card
+   * @param username          the user asked
+   * @param grantRequest      the call as the server resolved it
+   * @param grantable         whether the card may offer "Always allow"
+   * @param offeredConstraint the argument limit the card may offer, or null
+   * @param itemCount         how many items are accepted one by one, 0 when the
+   *                            call is approved as a whole
+   * @return the answer, approved or denied
+   */
+  private UserToolApprovalAnswer waitForAnswer(String id, // NOSONAR
+                                               String conversationId,
+                                               String turnId,
+                                               String toolName,
+                                               String toolInput,
+                                               String username,
+                                               McpToolGrantRequest grantRequest,
+                                               boolean grantable,
+                                               McpToolGrantConstraint offeredConstraint,
+                                               int itemCount) {
     UserToolApprovalRequest approvalRequest = new UserToolApprovalRequest(username);
+    approvalRequest.setItemCount(itemCount);
     approvalRequest.setGrantRequest(grantRequest);
     approvalRequest.setGrantable(grantable && grantRequest != null);
     approvalRequest.setOfferedConstraint(approvalRequest.isGrantable() ? offeredConstraint : null);
@@ -340,7 +458,10 @@ public class McpToolApprovalService {
       throw new UserToolKeptException(KEPT_RESULT);
     } else if (approvalAnswer.isAnswered()) {
       sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
-      return approvalAnswer.isApproved();
+      if (approvalAnswer.isChoiceMissing()) {
+        throw new UserToolRefusedException(CHOICE_MISSING_RESULT);
+      }
+      return approvalAnswer;
     } else if (approvalRequest.isKeepOnTimeout()) {
       // its user is away: the card waits in the user's alerts, as kept
       // (EXO-97384)
@@ -679,7 +800,7 @@ public class McpToolApprovalService {
                             boolean approved,
                             boolean always,
                             McpToolGrantChoice choice) throws IllegalAccessException {
-    receiveAnswer(id, wsClientId, approved, always, false, choice);
+    receiveAnswer(id, wsClientId, approved, always, false, choice, false, null);
   }
 
   /**
@@ -694,7 +815,28 @@ public class McpToolApprovalService {
    *                                  requesting user
    */
   public void receiveKeepAnswer(String id, String wsClientId) throws IllegalAccessException {
-    receiveAnswer(id, wsClientId, false, false, true, null);
+    receiveAnswer(id, wsClientId, false, false, true, null, false, null);
+  }
+
+  /**
+   * Records a yes that names the items it accepts, on a card that asks it. The
+   * same checks as any answer apply. When the numbers aren't right, or the card
+   * asks for none, nothing is approved and no standing approval is created.
+   *
+   * @param id         the call identifier
+   * @param wsClientId the CometD client that sent the answer
+   * @param items      the accepted items, null when they can't be read
+   * @param always     whether the answer is "Always allow" too
+   * @param choice     the checked "Always allow" choice, null when invalid
+   * @throws IllegalAccessException when the client isn't subscribed as the
+   *                                  requesting user
+   */
+  public void receiveItemsAnswer(String id,
+                                 String wsClientId,
+                                 AcceptedItems items,
+                                 boolean always,
+                                 McpToolGrantChoice choice) throws IllegalAccessException {
+    receiveAnswer(id, wsClientId, true, always, false, choice, true, items);
   }
 
   /**
@@ -707,6 +849,9 @@ public class McpToolApprovalService {
    * @param always     whether the answer is "Always allow"
    * @param kept       whether the card is kept for later, never approved then
    * @param choice     the checked "Always allow" choice, null when invalid
+   * @param itemsNamed whether the answer is one that names items
+   * @param items      the accepted items, null when it names none or they
+   *                     can't be read
    * @throws IllegalAccessException when the client isn't subscribed as the
    *                                  requesting user
    */
@@ -715,7 +860,9 @@ public class McpToolApprovalService {
                              boolean approved,
                              boolean always,
                              boolean kept,
-                             McpToolGrantChoice choice) throws IllegalAccessException {
+                             McpToolGrantChoice choice,
+                             boolean itemsNamed,
+                             AcceptedItems items) throws IllegalAccessException {
     UserToolApprovalRequest approvalRequest = userRequests.get(id);
     UserToolApprovalAnswer approvalAnswer = userAnswers.get(id);
     if (approvalAnswer == null || approvalRequest == null) {
@@ -726,7 +873,15 @@ public class McpToolApprovalService {
     synchronized (approvalRequest) {
       if (approvalAnswer.isAnswered() || approvalAnswer.isClaimed() || approvalRequest.isStopped()) {
         return;
-      } else if (!always) {
+      } else if (approved && !isChoiceRight(approvalRequest, itemsNamed, items)) {
+        // before any standing approval: the page may be older than the server
+        approvalAnswer.setChoiceMissing(true);
+        approvalAnswer.setAnswered(true);
+        approvalRequest.notifyAll();
+        return;
+      }
+      approvalAnswer.setAcceptedItems(items);
+      if (!always) {
         approvalAnswer.setAnswered(true);
         approvalAnswer.setKept(kept);
         approvalAnswer.setApproved(approved);
@@ -749,6 +904,22 @@ public class McpToolApprovalService {
         approvalRequest.notifyAll();
       }
     }
+  }
+
+  /**
+   * @param approvalRequest the card
+   * @param itemsNamed whether the yes is one that names items
+   * @param items the items it accepts, null when they can't be read
+   * @return whether the yes names items of the call when the card asks it, and
+   *         none otherwise
+   */
+  private static boolean isChoiceRight(UserToolApprovalRequest approvalRequest, boolean itemsNamed, AcceptedItems items) {
+    int itemCount = approvalRequest.getItemCount();
+    if (itemCount == 0) {
+      return !itemsNamed;
+    }
+    // all of them is the server's word, never an answer's
+    return items != null && !items.all() && items.isWithin(itemCount);
   }
 
   /**
@@ -1030,6 +1201,9 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
     parameters.put(AI_AGENT_TOOL_USERNAME_PARAM, StringUtils.defaultIfBlank(username, ""));
     parameters.put(AI_AGENT_TOOL_GRANTABLE_PARAM, String.valueOf(approvalRequest.isGrantable()));
+    if (approvalRequest.getItemCount() > 0) {
+      parameters.put(AI_AGENT_TOOL_ITEM_COUNT_PARAM, String.valueOf(approvalRequest.getItemCount()));
+    }
     if (approvalRequest.isGrantable()) {
       // the card offers only the durations the server accepts
       parameters.put(AI_AGENT_TOOL_GRANT_MAX_DAYS_PARAM, String.valueOf(grantService.getMaxDays()));
@@ -1077,6 +1251,12 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_INPUT_PARAM, String.valueOf(redactBase64ForPublication(toolInput)));
     parameters.put(AI_AGENT_TOOL_USERNAME_PARAM, StringUtils.defaultIfBlank(username, ""));
     parameters.put(AI_AGENT_TOOL_APPROVED_PARAM, String.valueOf(approvalAnswer.isApproved()));
+    if (approvalAnswer.isApproved() && approvalAnswer.getAcceptedItems() != null) {
+      parameters.put(AI_AGENT_TOOL_ACCEPTED_ITEMS_PARAM, approvalAnswer.getAcceptedItems().toValue());
+    } else if (approvalAnswer.isChoiceMissing()) {
+      // the user said yes: the page tells why nothing was done, not « declined »
+      parameters.put(AI_AGENT_TOOL_CHOICE_MISSING_PARAM, "true");
+    }
     McpToolGrant grant = approvalAnswer.getGrant();
     if (grant != null) {
       parameters.put(AI_AGENT_TOOL_GRANT_ID_PARAM, String.valueOf(grant.getId()));
@@ -1231,15 +1411,30 @@ public class McpToolApprovalService {
       } else if (KEEP_ANSWER.equals(answerParts[2])) {
         receiveKeepAnswer(id, from.getId());
       } else if (ALWAYS_ANSWER.equals(answerParts[2])) {
-        McpToolGrantChoice choice = answerParts.length == 6 ? grantService.parseChoice(answerParts[3],
-                                                                                         answerParts[4],
-                                                                                         answerParts[5]) :
-                                                            null;
-        receiveAnswer(id, from.getId(), true, true, choice);
+        receiveAnswer(id, from.getId(), true, true, readGrantChoice(answerParts, 3));
+      } else if (ITEMS_ANSWER.equals(answerParts[2])) {
+        receiveItemsAnswer(id,
+                           from.getId(),
+                           answerParts.length > 3 ? AcceptedItems.ofNumbers(answerParts[3]) : null,
+                           answerParts.length > 4 && ALWAYS_ANSWER.equals(answerParts[4]),
+                           readGrantChoice(answerParts, 5));
       } else {
         receiveAnswer(id, from.getId(), Boolean.parseBoolean(answerParts[2]), false, null);
       }
       return true;
+    }
+
+    /**
+     * Reads the choice of an "Always allow" answer.
+     *
+     * @param answerParts the parts of the answer
+     * @param start       where the choice starts in them
+     * @return the checked choice, null when it isn't there whole and alone, or
+     *         is invalid
+     */
+    private McpToolGrantChoice readGrantChoice(String[] answerParts, int start) {
+      return answerParts.length == start + 3 ? grantService.parseChoice(answerParts[start], answerParts[start + 1], answerParts[start + 2]) :
+                                             null;
     }
 
   }

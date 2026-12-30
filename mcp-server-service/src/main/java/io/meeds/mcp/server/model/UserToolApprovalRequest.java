@@ -40,6 +40,12 @@ public class UserToolApprovalRequest {
   /** Whether the card may offer "Always allow". */
   private boolean                grantable;
 
+  /**
+   * How many items of the call the user accepts one by one, 0 when the call is
+   * approved as a whole.
+   */
+  private int                    itemCount;
+
   /** The argument limit the card may offer, or null. */
   private McpToolGrantConstraint offeredConstraint;
 

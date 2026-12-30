@@ -18,9 +18,12 @@
  */
 package io.meeds.mcp.server.plugin;
 
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.security.core.Authentication;
+
+import io.meeds.mcp.server.model.McpToolCallItem;
 
 /**
  * Checks a call of one add-on's tools before the server asks the user to
@@ -88,6 +91,21 @@ public interface McpToolCallPrecheck {
    */
   default void check(String toolName, Map<String, Object> arguments, String username, Authentication authentication) {
     check(toolName, arguments, username);
+  }
+
+  /**
+   * Describes the items of a call the user accepts one by one, for its card:
+   * what each one replaces, what it writes, and whether it can still be made.
+   * It is no check: whether the reader may have the call run isn't told.
+   *
+   * @param toolName  the MCP tool name
+   * @param arguments the call arguments as the tool receives them, never null
+   * @param reader    the user who reads the card, whose right to see applies
+   * @return the items in the order of the call, one per item of its list; null
+   *         when the tool has none, or when the reader may not see them
+   */
+  default List<McpToolCallItem> getItems(String toolName, Map<String, Object> arguments, String reader) {
+    return null; // NOSONAR no items isn't an empty list of them
   }
 
   /**
