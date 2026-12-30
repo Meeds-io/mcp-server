@@ -369,6 +369,18 @@ public class McpToolUtils {
   public static final String        AI_AGENT_TOOL_REVISION_PARAM                  = "revision";
 
   /**
+   * Parameter of a card whose text was edited: when its wait ends, in
+   * milliseconds since the epoch, which an edit doesn't change.
+   */
+  public static final String        AI_AGENT_TOOL_WAITS_UNTIL_PARAM               = "waitsUntil";
+
+  /**
+   * Parameter of a card sent again because its user's answer was for an older
+   * text: nothing was approved nor kept.
+   */
+  public static final String        AI_AGENT_TOOL_ANSWER_OUTDATED_PARAM          = "answerOutdated";
+
+  /**
    * Parameter of each step of a call whose text was edited: the call as the
    * assistant made it, by which it recognizes it.
    */

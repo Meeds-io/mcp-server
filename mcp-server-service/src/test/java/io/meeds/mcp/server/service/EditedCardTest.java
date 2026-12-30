@@ -27,9 +27,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -163,8 +165,7 @@ class EditedCardTest {
 
   /** Every answer a page may still repeat once the first text came back. */
   @ParameterizedTest
-  @ValueSource(strings = { "true", "always:TOOL:30:ANY", "items:1", "keep", "edited:0", "edited:1", "keep:1", "edited:x", "edited",
-      "edited:2:1", "edited:99999999999" })
+  @ValueSource(strings = { "true", "always:TOOL:30:ANY", "items:1", "keep", "edited:0", "edited:1", "keep:1", "edited:3" })
   void anAnswerToAnOlderTextDoesNothingAndTheCardIsSentAgainOnce(String answer) throws Exception {
     CompletableFuture<Boolean> call = card(ID);
     service.editCard(ID, USERNAME, 0, SECOND);
@@ -176,10 +177,66 @@ class EditedCardTest {
     assertFalse(call.isDone());
     verify(grantService, never()).createGrant(any(), any(), any());
     assertEquals(List.of("APPROVAL_REQUEST/2"), steps(ID));
-    assertEquals("true", last().get("resent"));
+    assertEquals("true", last().get("answerOutdated"));
+    // a page that waits for its confirmation leaves a resent card aside
+    assertNull(last().get("resent"));
     assertEquals(FIRST, last().get("toolInput"));
+    // another page of the same user is told too
+    when(continuationBayeux.isSubscribed(USERNAME, "other-page")).thenReturn(true);
+    page("answer:card-1:" + answer, "other-page");
+    assertEquals(List.of("APPROVAL_REQUEST/2", "APPROVAL_REQUEST/2"), steps(ID));
     page("answer:card-1:edited:2");
     assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = { "edited:x", "edited", "edited:0:1", "edited:99999999999", "edited:-1", "keep:x" })
+  void anAnswerThatCannotBeReadDoesNothing(String answer) throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    page("answer:card-1:" + answer);
+    assertFalse(call.isDone());
+    assertEquals(1, sent.size());
+    page("answer:card-1:true");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  /** The listeners hold the details a page asks for once it knows the edit. */
+  @Test
+  void theListenersKnowAnEditBeforeThePages() throws Exception {
+    card(ID);
+    List<Integer> sentWhenTold = new CopyOnWriteArrayList<>();
+    doAnswer(invocation -> sentWhenTold.add(sent.size())).when(listenerService).broadcast(any(), any(), any());
+    service.editCard(ID, USERNAME, 0, SECOND);
+    assertEquals(List.of(1), sentWhenTold);
+    assertEquals(2, sent.size());
+    page("answer:card-1:false");
+  }
+
+  @Test
+  void anEditCountsAndIsToldToTheOthersWhenOneCannotBeReached() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    doThrow(new NoSuchMethodError("another add-on is older")).when(listenerService).broadcast(any(), any(), any());
+    assertEquals(OptionalInt.of(1), service.editCard(ID, USERNAME, 0, SECOND));
+    assertEquals("1", last().get("revision"));
+    reset(listenerService);
+    doThrow(new IllegalStateException("no channel")).when(continuationService).sendMessage(anyString(), anyString(), anyString());
+    assertEquals(OptionalInt.of(2), service.editCard(ID, USERNAME, 1, THIRD));
+    verify(listenerService).broadcast(any(), any(), any());
+    doAnswer(invocation -> null).when(continuationService).sendMessage(anyString(), anyString(), anyString());
+    page("answer:card-1:edited:2");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertEquals(THIRD, approved.get(ID));
+  }
+
+  @Test
+  void anEditGivesTheCardNoMoreTime() {
+    card(ID);
+    long start = requests().get(ID).getStart();
+    service.editCard(ID, USERNAME, 0, SECOND);
+    service.editCard(ID, USERNAME, 1, THIRD);
+    assertEquals(start, requests().get(ID).getStart());
+    assertEquals(String.valueOf(start + 300000L), last().get("waitsUntil"));
+    page("answer:card-1:false");
   }
 
   @Test
@@ -293,7 +350,7 @@ class EditedCardTest {
    */
   @Test
   void theEndComesAfterAnEditBeingPublishedAndHoldsNoOtherCard() throws Exception {
-    start(700L);
+    start(2000L);
     CountDownLatch publishing = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     doAnswer(invocation -> {
@@ -309,11 +366,21 @@ class EditedCardTest {
     CompletableFuture<Boolean> other = card("card-2");
     threads.submit(() -> service.editCard(ID, USERNAME, 0, SECOND));
     assertTrue(publishing.await(10, TimeUnit.SECONDS));
+    // the page repeats its old yes: only the first one waits for its turn
+    CompletableFuture<Void> told = CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads);
+    long limit = System.currentTimeMillis() + 10000;
+    while (requests().get(ID).getToldRevisions().isEmpty()) {
+      assertTrue(System.currentTimeMillis() < limit, "the old yes was never refused");
+      Thread.onSpinWait();
+    }
+    CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads).get(1, TimeUnit.SECONDS);
+    assertFalse(told.isDone());
     assertInstanceOf(UserToolTimeoutException.class, failure(other));
-    Thread.sleep(300);
+    Thread.sleep(700);
     assertFalse(first.isDone());
     assertEquals(List.of("APPROVAL_REQUEST/null"), steps(ID));
     release.countDown();
+    told.get(10, TimeUnit.SECONDS);
     assertInstanceOf(UserToolTimeoutException.class, failure(first));
     assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1", "APPROVAL_TIMEOUT/1"), steps(ID));
     assertEquals(SECOND, last().get("toolInput"));
@@ -342,7 +409,7 @@ class EditedCardTest {
         racer.get(20, TimeUnit.SECONDS);
       }
       List<Map<?, ?>> events = sent.stream().filter(m -> id.equals(m.get("id")) && !"APPROVAL_NOT_WAITING".equals(m.get("type"))).toList();
-      List<Map<?, ?>> cards = events.stream().filter(m -> "APPROVAL_REQUEST".equals(m.get("type")) && m.get("resent") == null).toList();
+      List<Map<?, ?>> cards = events.stream().filter(m -> "APPROVAL_REQUEST".equals(m.get("type")) && m.get("answerOutdated") == null).toList();
       Map<?, ?> end = events.getLast();
       assertEquals(1, events.stream().filter(m -> !"APPROVAL_REQUEST".equals(m.get("type"))).count(), events.toString());
       assertEquals(failure == null ? "APPROVAL_ANSWER" :
@@ -417,8 +484,12 @@ class EditedCardTest {
   }
 
   private void page(String answer) {
+    page(answer, CLIENT);
+  }
+
+  private void page(String answer, String client) {
     ServerSession session = mock(ServerSession.class);
-    lenient().when(session.getId()).thenReturn(CLIENT);
+    lenient().when(session.getId()).thenReturn(client);
     ServerChannel channel = mock(ServerChannel.class);
     when(channel.getId()).thenReturn(McpToolApprovalService.COMETD_CHANNEL);
     ServerMessage.Mutable message = mock(ServerMessage.Mutable.class);

@@ -25,6 +25,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACTOR_KIND_PAR
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_CHAIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_NAME_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ANSWER_OUTDATED_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_BY_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_CONVERSATION_ID_PARAM;
@@ -53,6 +54,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_REVISION_PARAM
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_WAITS_UNTIL_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY;
@@ -625,28 +627,56 @@ public class McpToolApprovalService {
         || !username.equals(approvalRequest.getUsername())) {
       return OptionalInt.empty();
     }
+    // read outside the card's lock, which the timeout checker takes for every
+    // card
+    String publishedInput = StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), "");
+    Map<String, String> changes = new HashMap<>();
+    putProposedInput(changes, approvalRequest.getProposedInput());
+    int edited = revision + 1;
     synchronized (approvalRequest.getPublicationLock()) {
       Map<String, String> parameters;
-      int edited;
       synchronized (approvalRequest) {
         if (!isWaiting(approvalRequest, approvalAnswer) || approvalRequest.getRevision() != revision
             || approvalRequest.getProposedInput() == null || approvalRequest.getPublishedParameters() == null) {
           return OptionalInt.empty();
         }
-        edited = revision + 1;
         parameters = new HashMap<>(approvalRequest.getPublishedParameters());
-        parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
+        parameters.putAll(changes);
+        parameters.put(AI_AGENT_TOOL_INPUT_PARAM, publishedInput);
         parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(edited));
-        putProposedInput(parameters, approvalRequest.getProposedInput());
+        // an edit gives the card no more time
+        parameters.put(AI_AGENT_TOOL_WAITS_UNTIL_PARAM, String.valueOf(approvalRequest.getStart() + timeout));
         // a standing approval is given for a call as the assistant makes it
         parameters.put(AI_AGENT_TOOL_GRANTABLE_PARAM, "false");
         approvalRequest.setToolInput(toolInput);
         approvalRequest.setRevision(edited);
         approvalRequest.setPublishedParameters(new HashMap<>(parameters));
       }
+      publishEdit(id, username, parameters);
+    }
+    return OptionalInt.of(edited);
+  }
+
+  /**
+   * Tells an edit to the platform listeners, then to the pages: a page asks
+   * for the card's details as soon as it knows the edit, and the listeners give
+   * them. The edit counts already, so a failure is only logged, and one
+   * doesn't prevent the other.
+   *
+   * @param id         the call identifier
+   * @param username   the user the card is shown to
+   * @param parameters the card as it is now
+   */
+  private void publishEdit(String id, String username, Map<String, String> parameters) {
+    try {
+      listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, new HashMap<>(parameters));
+    } catch (Exception | LinkageError e) {
+      log.warn("The edit of approval request '{}' couldn't be told to every listener", id, e);
+    }
+    try {
       continuationService.sendMessage(username, COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
-      listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
-      return OptionalInt.of(edited);
+    } catch (RuntimeException e) {
+      log.warn("The edit of approval request '{}' couldn't be sent to its user's pages", id, e);
     }
   }
 
@@ -881,7 +911,7 @@ public class McpToolApprovalService {
   /**
    * Sends again the user's cards still waiting in a conversation to the
    * user's pages (EXO-97384): a page opened after a card was raised, from its
-   * notification, never got it. Each card goes as first sent, marked
+   * notification, never got it. Each card goes as it is now, marked
    * {@code resent}, to its own user's channel only, and is told to no
    * listener: it is no new card. A card answered or being answered is not
    * sent; one answered while it is sent is marked so that a page already
@@ -934,11 +964,12 @@ public class McpToolApprovalService {
    * instead of timing out (EXO-97384): the user is away, told by a
    * notification, and finds the call waiting in their alerts whenever they
    * come back. An answer given before the wait ends still counts. Only a
-   * flag is written, under no lock.
+   * flag is written, under the card's lock.
    *
    * @param id the card's request id
    * @param username the user asking, who must be the card's
-   * @return false when the user has no pending card with this id
+   * @return false when the user has no pending card with this id, or when its
+   *         wait ended
    */
   public boolean keepOnTimeout(String id, String username) {
     if (id == null || username == null) {
@@ -1097,19 +1128,27 @@ public class McpToolApprovalService {
       throw new IllegalAccessException("User '%s' isn't subscribed with a valid WebSocket token.".formatted(approvalAnswer.getUsername()));
     }
     boolean outdated;
+    boolean told = false;
     synchronized (approvalRequest) {
       if (!isWaiting(approvalRequest, approvalAnswer)) {
         return;
       }
       // given for another text than the one the card has now
       outdated = (approved || kept) && approvalRequest.getRevision() != revision;
+      if (outdated) {
+        // a page repeats its answer: once told, it takes no other lock. One
+        // that names no revision that can be read is told nothing
+        told = revision < 0 || !approvalRequest.tellRevision(wsClientId);
+      }
       if (!outdated && recordAnswer(approvalRequest, approvalAnswer, approved, always, kept, itemsNamed, items)) {
         return;
       }
     }
     if (outdated) {
-      // outside the card's lock
-      sendCurrentCard(id, approvalRequest);
+      if (!told) {
+        // outside the card's lock
+        sendCurrentCard(id, approvalRequest, approvalAnswer);
+      }
       return;
     }
     McpToolGrant grant = null;
@@ -1639,25 +1678,26 @@ public class McpToolApprovalService {
   }
 
   /**
-   * Sends a card again to its user, whose answer was for an older text: once
-   * per revision, since a page repeats its answer until it is confirmed.
+   * Sends a card again to its user, whose answer was for an older text. Not
+   * marked as {@link io.meeds.mcp.server.util.McpToolUtils#AI_AGENT_TOOL_RESENT_PARAM
+   * resent}: a page that waits for its answer's confirmation leaves such a card
+   * aside, and this one is for that page.
    *
    * @param id              the call identifier
    * @param approvalRequest the card
+   * @param approvalAnswer  its answer
    */
-  private void sendCurrentCard(String id, UserToolApprovalRequest approvalRequest) {
+  private void sendCurrentCard(String id, UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
     log.debug("An answer to approval request '{}' was for an older text", id);
     synchronized (approvalRequest.getPublicationLock()) {
       Map<String, String> parameters;
       synchronized (approvalRequest) {
-        if (approvalRequest.isEnded() || approvalRequest.getPublishedParameters() == null
-            || approvalRequest.getToldRevision() == approvalRequest.getRevision()) {
+        if (approvalRequest.getPublishedParameters() == null || !isWaiting(approvalRequest, approvalAnswer)) {
           return;
         }
-        approvalRequest.setToldRevision(approvalRequest.getRevision());
         parameters = new HashMap<>(approvalRequest.getPublishedParameters());
       }
-      parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
+      parameters.put(AI_AGENT_TOOL_ANSWER_OUTDATED_PARAM, "true");
       continuationService.sendMessage(approvalRequest.getUsername(), COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
     }
   }

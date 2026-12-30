@@ -18,6 +18,7 @@
  */
 package io.meeds.mcp.server.model;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import lombok.Data;
@@ -103,8 +104,11 @@ public class UserToolApprovalRequest {
    */
   private int                    revision;
 
-  /** The latest revision whose card was sent again after an answer to an older one. */
-  private int                    toldRevision  = -1;
+  /**
+   * The latest revision each page was told after its answer to an older one, by
+   * the page's CometD client.
+   */
+  private final Map<String, Integer> toldRevisions = new HashMap<>();
 
   /**
    * Taken around each publication of the card, so that its pages receive its
@@ -128,6 +132,16 @@ public class UserToolApprovalRequest {
    */
   public UserToolApprovalRequest(String username) {
     this.username = username;
+  }
+
+  /**
+   * To be called with the card's lock held.
+   *
+   * @param wsClientId the CometD client of a page that answered an older text
+   * @return whether that page still has to be told the card's revision
+   */
+  public boolean tellRevision(String wsClientId) {
+    return !Integer.valueOf(revision).equals(toldRevisions.put(wsClientId, revision));
   }
 
   /**
