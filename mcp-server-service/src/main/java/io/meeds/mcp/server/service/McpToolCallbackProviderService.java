@@ -28,16 +28,22 @@ import static io.meeds.mcp.server.util.McpServerUtils.toSyncToolSpecification;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Parameter;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.ObjectUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
@@ -70,6 +76,7 @@ import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolExecution.UserToolExecutionBuilder;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolPlugin;
+import io.meeds.mcp.server.util.McpToolArgumentUtils;
 
 import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpServerFeatures.AsyncToolSpecification;
@@ -191,6 +198,15 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
 
     private static final String          TOOL_CONTEXT_CONVERSATION_ID_PARAM = "conversationId";
 
+    private static final String          LLM_ARGUMENT_TWICE_EXPLANATION     =
+                                                                        "Tool '%s' call refused: its argument '%s' is given twice, under two names. As LLM, call it again with each argument once, under the name the tool declares: %s.";
+
+    private static final String          LLM_AMBIGUOUS_ARGUMENT_EXPLANATION =
+                                                                            "Tool '%s' call refused: its argument '%s' matches more than one of its declared names. As LLM, call it again with each argument once, under the name the tool declares: %s.";
+
+    private static final String          LLM_UNKNOWN_ARGUMENT_EXPLANATION   =
+                                                                          "Tool '%s' call refused: it has no argument '%s'. Its arguments are %s. As LLM, call it again with these names only.";
+
     private final McpServerToolService   mcpServerToolService;
 
     private final McpToolApprovalService mcpToolApprovalService;
@@ -259,6 +275,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                    .toolInput(toolInput);
       try {
         checkAllowed(authentication);
+        toolInput = withDeclaredArgumentNames(toolInput);
+        executionBuilder.toolInput(toolInput);
         if (mcpServerToolService.isRequireApproval(toolMethod.getName(), authentication)) {
           mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
                                                                     .build());
@@ -332,6 +350,104 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                                                     "Tool '%s' execution isn't allowed: the tool is switched off" :
                                                                                                     "Tool '%s' execution isn't allowed switch selected scopes").formatted(toolMethod.getName()));
       }
+    }
+
+    /**
+     * Checks the call's argument names against its tool's, and gives the call
+     * every argument under the tool's own name, for every caller of the
+     * callback. The names a tool declares are the properties of its input
+     * schema, spelled as there; an empty {@code properties} object declares
+     * none, and every name is refused; a definition with no {@code properties}
+     * object falls back on its method's arguments, and the call then gets them
+     * under the method's names. An argument matches a declared name {@code d}
+     * when it is spelled {@code d}, {@code toCamelCase(d)} or
+     * {@code toSnakeCase(d)}, and no other way
+     * ({@link McpToolArgumentUtils#matchingDeclaredNames}). A call that gives a
+     * name matching no declared one, one argument under two of its spellings, a
+     * name matching two declared ones, or two declared names the tool method
+     * receives as one, is refused, naming the names the tool declares. One name
+     * repeated under the same spelling never reaches this check: the protocol
+     * layer reads the call into one map, which keeps one value. Done on the
+     * call before an approval card reads it: the card, the trace and the tool
+     * then read the call under the declared names. An input that is not a JSON
+     * object is left as it is, to fail as before.
+     *
+     * @param toolInput the call input, as the callback received it
+     * @return the call input with every argument under its declared name: the
+     *         input itself when it already is, or isn't a JSON object
+     * @throws IllegalArgumentException naming the argument given twice, or
+     *           the one the tool doesn't declare, and the names it declares
+     */
+    private String withDeclaredArgumentNames(String toolInput) {
+      Map<String, Object> arguments;
+      try {
+        arguments = extractToolArguments(toolInput);
+      } catch (RuntimeException e) {
+        return toolInput;
+      }
+      if (arguments == null) {
+        return toolInput;
+      }
+      String toolName = toSnakeCase(toolMethod.getName());
+      Set<String> schemaNames = schemaArgumentNames();
+      Set<String> declaredNames = schemaNames == null ? parameterNames() : schemaNames;
+      Map<String, Object> declaredArguments = new LinkedHashMap<>();
+      Set<String> boundNames = new TreeSet<>();
+      boolean renamed = false;
+      for (Entry<String, Object> argument : arguments.entrySet()) {
+        String name = argument.getKey();
+        List<String> matches = McpToolArgumentUtils.matchingDeclaredNames(name, declaredNames);
+        if (matches.isEmpty()) {
+          throw new IllegalArgumentException(LLM_UNKNOWN_ARGUMENT_EXPLANATION.formatted(toolName, name, sorted(declaredNames)));
+        }
+        if (matches.size() > 1) {
+          throw new IllegalArgumentException(LLM_AMBIGUOUS_ARGUMENT_EXPLANATION.formatted(toolName, name, sorted(declaredNames)));
+        }
+        if (!boundNames.add(toCamelCase(matches.get(0)))) {
+          throw new IllegalArgumentException(LLM_ARGUMENT_TWICE_EXPLANATION.formatted(toolName, name, sorted(declaredNames)));
+        }
+        declaredArguments.put(matches.get(0), argument.getValue());
+        renamed |= !matches.get(0).equals(name);
+      }
+      return renamed ? JsonParser.toJson(declaredArguments) : toolInput;
+    }
+
+    /**
+     * @return the property names of the tool's input schema, as spelled
+     *         there; null when its definition has none to compare with
+     */
+    private Set<String> schemaArgumentNames() {
+      ToolDefinition toolDefinition = mcpServerToolService.getToolDefinitionByMethodName(toolMethod.getName());
+      if (toolDefinition == null || StringUtils.isBlank(toolDefinition.inputSchema())) {
+        return null;
+      }
+      try {
+        Map<String, Object> schema = JsonParser.fromJson(toolDefinition.inputSchema(), new TypeReference<>() {
+        });
+        return schema != null && schema.get("properties") instanceof Map<?, ?> properties ?
+                                                                                          properties.keySet()
+                                                                                                    .stream()
+                                                                                                    .map(String::valueOf)
+                                                                                                    .collect(Collectors.toSet()) :
+                                                                                          null;
+      } catch (RuntimeException e) {
+        return null;
+      }
+    }
+
+    /**
+     * @return the tool method's argument names, the tool context aside, as the
+     *         tool binds them
+     */
+    private Set<String> parameterNames() {
+      return Arrays.stream(toolMethod.getParameters())
+                   .filter(parameter -> !ToolContext.class.isAssignableFrom(parameter.getType()))
+                   .map(Parameter::getName)
+                   .collect(Collectors.toSet());
+    }
+
+    private static String sorted(Set<String> names) {
+      return new TreeSet<>(names).toString();
     }
 
     private String getConversationId() {
