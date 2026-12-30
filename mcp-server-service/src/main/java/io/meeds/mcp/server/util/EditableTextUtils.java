@@ -26,15 +26,15 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.web.util.HtmlUtils;
 
 /**
  * Turns the text of a tool call into the plain text its user edits on the
- * approval card, and back into what the tool takes (EXO-98632). A text that
- * would lose something on the way, bold or a link for instance, isn't editable.
+ * approval card, and back into what the tool takes (EXO-98632). A simple list is
+ * edited as lines that start with a dash. A text that would lose something on
+ * the way, bold or a link for instance, isn't editable.
  */
 public final class EditableTextUtils {
 
@@ -64,7 +64,13 @@ public final class EditableTextUtils {
 
   private static final String  PARAGRAPH_SEPARATOR  = "\n\n";
 
-  private static final Pattern PLAIN_TAG            = Pattern.compile("<(?:(p)|(/p)|(br)\\s*+/?)\\s*+>", Pattern.CASE_INSENSITIVE);
+  /** What an item of a list starts with, on its line. */
+  private static final String  ITEM_START           = "- ";
+
+  /** A line that is an item of a list, and what it says. */
+  private static final Pattern ITEM_LINE            = Pattern.compile("[ \\t]*+-[ \\t]++(\\S.*+)", Pattern.DOTALL);
+
+  private static final Pattern PLAIN_TAG            = Pattern.compile("<(/?(?:p|ul|li)|br\\s*+/?)\\s*+>", Pattern.CASE_INSENSITIVE);
 
   private static final Pattern HTML_SPACES          = Pattern.compile("[ \\t\\n\\r\\f]++");
 
@@ -115,8 +121,9 @@ public final class EditableTextUtils {
    * @param format the format of a text, one {@link #toPlainText} reads
    * @param text   the plain text typed by the user
    * @return the text as its tool takes it: what was typed is shown as it was,
-   *         HTML and Markdown marks included, but several spaces in a row,
-   *         which HTML shows as one
+   *         HTML and Markdown marks included, but for the lines that start
+   *         with a dash, which are the items of a list, and several spaces in
+   *         a row, which HTML shows as one
    */
   public static String toToolText(String format, String text) {
     return switch (format) {
@@ -212,14 +219,51 @@ public final class EditableTextUtils {
 
   /**
    * @param text the typed text
-   * @return its paragraphs in HTML, its line breaks kept
+   * @return its paragraphs and its lists in HTML, its line breaks kept
    */
   private static String plainTextToHtml(String text) {
     String typed = StringUtils.strip(text.replace("\r\n", "\n").replace('\r', '\n'), "\n");
-    return Stream.of(typed.split(PARAGRAPH_SEPARATOR, -1))
-                 .map(paragraph -> StringUtils.isBlank(paragraph) ? "<p><br></p>"
-                                                                  : "<p>" + escape(paragraph).replace("\n", "<br>") + "</p>")
-                 .collect(Collectors.joining());
+    return splitBlocks(typed).stream().map(EditableTextUtils::blockToHtml).collect(Collectors.joining());
+  }
+
+  /**
+   * @param block a paragraph or a list, one of {@link #splitBlocks(String)}
+   * @return the block in HTML
+   */
+  private static String blockToHtml(String block) {
+    if (StringUtils.isBlank(block)) {
+      return "<p><br></p>";
+    } else if (ITEM_LINE.matcher(block).matches()) {
+      return block.lines()
+                  .map(item -> "<li>" + escape(item.substring(ITEM_START.length())) + "</li>")
+                  .collect(Collectors.joining("", "<ul>", "</ul>"));
+    }
+    return "<p>" + escape(block).replace("\n", "<br>") + "</p>";
+  }
+
+  /**
+   * @param text a plain text
+   * @return its paragraphs and its lists, in order: a list needs no blank line
+   *         around it, and each of its lines starts with {@link #ITEM_START}
+   */
+  private static List<String> splitBlocks(String text) {
+    List<String> blocks = new ArrayList<>();
+    for (String paragraph : text.split(PARAGRAPH_SEPARATOR, -1)) {
+      List<String> lines = new ArrayList<>();
+      boolean list = false;
+      for (String line : paragraph.split("\n", -1)) {
+        Matcher item = ITEM_LINE.matcher(line);
+        boolean isItem = item.matches();
+        if (isItem != list && !lines.isEmpty()) {
+          blocks.add(String.join("\n", lines));
+          lines.clear();
+        }
+        lines.add(isItem ? ITEM_START + item.group(1) : line);
+        list = isItem;
+      }
+      blocks.add(String.join("\n", lines));
+    }
+    return blocks;
   }
 
   /**
@@ -234,66 +278,14 @@ public final class EditableTextUtils {
   /**
    * @param html a text in HTML
    * @return the same text with no tag, or null when it holds more than
-   *         paragraphs and line breaks, or wouldn't come back the same
+   *         paragraphs, line breaks and simple lists, or wouldn't come back the
+   *         same
    */
   private static String htmlToPlainText(String html) {
-    String text = readParagraphs(html);
-    return text == null || !text.equals(readParagraphs(plainTextToHtml(text))) ? null : text;
-  }
-
-  /**
-   * @param html a text in HTML
-   * @return its paragraphs, a blank line between them, or null when it holds
-   *         anything else
-   */
-  private static String readParagraphs(String html) {
-    List<String> paragraphs = new ArrayList<>();
-    StringBuilder paragraph = new StringBuilder();
-    Matcher tag = PLAIN_TAG.matcher(html);
-    boolean opened = false;
-    int from = 0;
-    while (from < html.length()) {
-      int next = html.indexOf('<', from);
-      paragraph.append(HTML_SPACES.matcher(html.substring(from, next < 0 ? html.length() : next)).replaceAll(" "));
-      if (next < 0) {
-        break;
-      }
-      if (!tag.region(next, html.length()).lookingAt() || (tag.group(2) != null && !opened)) {
-        return null;
-      }
-      if (tag.group(3) != null) {
-        paragraph.append('\n');
-      } else {
-        if (!endParagraph(paragraph, paragraphs)) {
-          return null;
-        }
-        opened = tag.group(1) != null;
-      }
-      from = tag.end();
-    }
-    return endParagraph(paragraph, paragraphs) ? StringUtils.strip(String.join(PARAGRAPH_SEPARATOR, paragraphs), "\n") : null;
-  }
-
-  /**
-   * Reads a paragraph that ends, and empties it for the next one.
-   *
-   * @param paragraph  what was read of it, a line break for each {@code <br>}
-   * @param paragraphs where it is added, unless it shows nothing
-   * @return whether it could be read
-   */
-  private static boolean endParagraph(StringBuilder paragraph, List<String> paragraphs) {
-    String text = StringUtils.strip(SPACES_AROUND_BREAK.matcher(paragraph).replaceAll("\n"), " ");
-    paragraph.setLength(0);
-    if (text.isEmpty()) {
-      return true;
-    }
-    // the last break of a paragraph isn't shown
-    String decoded = decode(StringUtils.removeEnd(text, "\n"));
-    if (decoded == null) {
-      return false;
-    }
-    paragraphs.add(decoded);
-    return true;
+    String text = new BlockReader().read(html);
+    // a blank line is added around a list written with none
+    return text == null
+        || !String.join(PARAGRAPH_SEPARATOR, splitBlocks(text)).equals(new BlockReader().read(plainTextToHtml(text))) ? null : text;
   }
 
   /**
@@ -313,6 +305,155 @@ public final class EditableTextUtils {
       entity.appendReplacement(decoded, Matcher.quoteReplacement(character));
     }
     return entity.appendTail(decoded).toString();
+  }
+
+  /**
+   * Reads the paragraphs and the simple lists of a text in HTML. Anything else,
+   * a list in a list or an item on two lines for instance, isn't read.
+   */
+  private static final class BlockReader {
+
+    private final List<String>  blocks = new ArrayList<>();
+
+    private final List<String>  items  = new ArrayList<>();
+
+    /** What was read since the last tag of a block, a break for each br. */
+    private final StringBuilder shown  = new StringBuilder();
+
+    private boolean             inParagraph;
+
+    private boolean             inList;
+
+    private boolean             inItem;
+
+    /**
+     * @param html a text in HTML
+     * @return its paragraphs and lists, a blank line between them, or null when
+     *         it holds anything else
+     */
+    private String read(String html) {
+      Matcher tag = PLAIN_TAG.matcher(html);
+      int from = 0;
+      while (from < html.length()) {
+        int next = html.indexOf('<', from);
+        shown.append(HTML_SPACES.matcher(html.substring(from, next < 0 ? html.length() : next)).replaceAll(" "));
+        if (next < 0) {
+          break;
+        }
+        if (!tag.region(next, html.length()).lookingAt() || !readTag(tag.group(1).toLowerCase(Locale.ROOT))) {
+          return null;
+        }
+        from = tag.end();
+      }
+      return !inList && endParagraph() ? StringUtils.strip(String.join(PARAGRAPH_SEPARATOR, blocks), "\n") : null;
+    }
+
+    /**
+     * @param tag a tag's name, a slash before the one of an end
+     * @return whether it could be read where it is
+     */
+    private boolean readTag(String tag) {
+      return switch (tag) {
+      case "p" -> startBlock(true);
+      case "/p" -> inParagraph && startBlock(false);
+      case "ul" -> startList();
+      case "/ul" -> endList();
+      case "li" -> startItem();
+      case "/li" -> endItem();
+      default -> readBreak();
+      };
+    }
+
+    /**
+     * @return whether a line break is read here: between two items, it isn't
+     */
+    private boolean readBreak() {
+      shown.append('\n');
+      return !inList || inItem;
+    }
+
+    /**
+     * Ends the paragraph being read, if any.
+     *
+     * @param  paragraph whether another one starts
+     * @return           whether it could be read, and a block may start here
+     */
+    private boolean startBlock(boolean paragraph) {
+      inParagraph = paragraph;
+      return !inList && endParagraph();
+    }
+
+    /**
+     * @return whether a list may start here: not in another one
+     */
+    private boolean startList() {
+      boolean started = startBlock(false);
+      inList = true;
+      return started;
+    }
+
+    /**
+     * @return whether an item may start here, with no text before it
+     */
+    private boolean startItem() {
+      boolean started = inList && !inItem && StringUtils.isBlank(shown);
+      shown.setLength(0);
+      inItem = true;
+      return started;
+    }
+
+    /**
+     * @return whether an item ends here, and is a line with a text
+     */
+    private boolean endItem() {
+      String item = inItem ? readShown() : null;
+      inItem = false;
+      if (StringUtils.isEmpty(item) || item.contains("\n")) {
+        return false;
+      }
+      items.add(ITEM_START + item);
+      return true;
+    }
+
+    /**
+     * @return whether a list ends here, with no text after its last item
+     */
+    private boolean endList() {
+      boolean ended = inList && !inItem && StringUtils.isBlank(shown);
+      if (!items.isEmpty()) {
+        blocks.add(String.join("\n", items));
+      }
+      items.clear();
+      shown.setLength(0);
+      inList = false;
+      return ended;
+    }
+
+    /**
+     * Adds the paragraph that ends to the blocks, unless it shows nothing.
+     *
+     * @return whether it could be read
+     */
+    private boolean endParagraph() {
+      boolean empty = StringUtils.strip(shown.toString(), " ").isEmpty();
+      String paragraph = readShown();
+      if (!empty && paragraph != null) {
+        blocks.add(paragraph);
+      }
+      return paragraph != null;
+    }
+
+    /**
+     * @return the text read since the last tag of a block, null when it can't
+     *         be, and empties it for the next one
+     */
+    private String readShown() {
+      String text = StringUtils.strip(SPACES_AROUND_BREAK.matcher(shown).replaceAll("\n"), " ");
+      shown.setLength(0);
+      // the last break of a block isn't shown
+      return decode(StringUtils.removeEnd(text, "\n"));
+    }
+
   }
 
 }

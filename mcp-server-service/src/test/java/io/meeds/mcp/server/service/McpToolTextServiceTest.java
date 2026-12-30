@@ -168,6 +168,17 @@ class McpToolTextServiceTest {
   }
 
   @Test
+  void aListOfAPostIsEditedAsLines() {
+    shows("create_activity", "{\"html_content\":\"Hi:\\n- @john\\n- two\"}");
+    assertEquals(Map.of("html_content", "Hi:\n\n- @john\n- two"), service.getTexts(ID, USERNAME).texts());
+    assertEquals(new CardEdit(2, Refusal.NEW_MENTION, "html_content", "mary"),
+                 service.editTexts(ID, USERNAME, 2, Map.of("html_content", "- @john\n- @mary")));
+    notEdited();
+    assertTrue(service.editTexts(ID, USERNAME, 2, Map.of("html_content", "- @john\n- 2")).isDone());
+    edited("{\"html_content\":\"<ul><li>@john</li><li>2</li></ul>\"}");
+  }
+
+  @Test
   void aCallWithAFormattedTextOrNoneIsNotEdited() {
     for (String input : new String[] { "{\"subject\":\"Hello\",\"body\":\"<b>One</b>\"}", "{\"subject\":7,\"body\":\"One\"}",
         "{\"to\":[]}", "[]", "not json" }) {

@@ -62,7 +62,7 @@ class EditableTextUtilsTest {
 
   @ParameterizedTest
   @ValueSource(strings = { "<p>a <b>b</b></p>", "<p>a <a href=\"https://x.y\">b</a></p>", "<p style=\"color:red\">a</p>",
-      "<ul><li>a</li></ul>", "<h1>a</h1>", "a < b", "<p>a</p></p>", "<!-- a -->b", "<p>a&#10;b</p>", "<p>&unknown;</p>",
+      "<h1>a</h1>", "a < b", "<p>a</p></p>", "<!-- a -->b", "<p>a&#10;b</p>", "<p>&unknown;</p>",
       "<p>a&copy b</p>", "<p>a &#150; b</p>", "<p>a&#1;b</p>", "<p>a&#9;b</p>", "<img src=\"x\">",
       // spaces that would be lost on the way back
       "<p>a&#32;&#32;b</p>", "<p>&#32;a</p>", "<p>a</p><p>&emsp;</p><p>b</p>" })
@@ -71,7 +71,8 @@ class EditableTextUtilsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = { "**bold**", "a [link](https://x.y)", "- one\n- two", "1. one\n2. two", "# Title", "`code`", "> quote" })
+  @ValueSource(strings = { "**bold**", "a [link](https://x.y)", "- a **b**", "- a\n  - b",
+      "1. one\n2. two", "# Title", "`code`", "> quote" })
   void formattedMarkdownIsNotEdited(String markdown) {
     assertNull(toPlainText(CONTENT_FORMAT, markdown));
   }
@@ -82,16 +83,58 @@ class EditableTextUtilsTest {
     assertEquals("Hi @john and all", toPlainText(CONTENT_FORMAT, "<p>Hi @john and all</p>"));
   }
 
+  @Test
+  void aSimpleListIsReadAsLinesWithADash() {
+    assertEquals("Hello,\n\n- R&D\n- two\n\nBye",
+                 toPlainText(HTML_FORMAT, "<p>Hello,</p>\n<ul>\n  <li>R&amp;D</li>\n  <LI> two<br></LI>\n</ul>\n<p>Bye</p>"));
+    assertEquals("Hello\n\n- one\n\nbye", toPlainText(HTML_FORMAT, "Hello<ul><li>one</li></ul>bye"));
+    assertEquals("- one\n\n- two", toPlainText(HTML_FORMAT, "<ul><li>one</li></ul><ul></ul><ul><li>two</li></ul>"));
+    assertEquals("Hello:\n\n- one\n- two", toPlainText(CONTENT_FORMAT, "Hello:\n* one\n* two"));
+    assertEquals("- one two", toPlainText(CONTENT_FORMAT, "- one\ntwo"));
+  }
+
+  /** A list in a list, an item on two lines or an empty one, a tag out of place. */
+  @ParameterizedTest
+  @ValueSource(strings = { "<ul><li>a<ul><li>b</li></ul></li></ul>", "<ul><ul><li>a</li></ul></ul>", "<ul><li>a<br>b</li></ul>",
+      "<ul><li></li></ul>", "<ul><li>a</li><li> </li></ul>", "<ul><li><p>a</p></li></ul>", "<ul><li>a <b>b</b></li></ul>",
+      "<ol><li>a</li></ol>", "<ul class=\"x\"><li>a</li></ul>", "<ul>a<li>b</li></ul>", "<ul><li>a</li>b</ul>", "<ul><br><li>a</li></ul>",
+      "<ul><li>a<li>b</ul>", "<ul><li>a</ul>", "<ul><li>a</li>", "<ul><li>a", "<li>a</li>", "a</li>", "a</ul>", "<p>a</p></ul>",
+      "<ul><li><li>a</li></ul>", "<ul><li>a</li><li></ul>", "<ul><p>a</p></ul>",
+      "<p>a<ul><li>b</li></ul></p>", "<ul><li>a&#10;b</li></ul>", "<ul><li>a&#32;&#32;b</li></ul>" })
+  void anotherListIsNotEdited(String html) {
+    assertNull(toPlainText(HTML_FORMAT, html));
+  }
+
+  @Test
+  void theLinesWithADashAreSentAsAList() {
+    for (String format : new String[] { HTML_FORMAT, CONTENT_FORMAT }) {
+      assertEquals("<p>Hello,</p><ul><li>a &lt;b&gt;</li><li>**c**</li></ul><p>Bye</p>",
+                   toToolText(format, "Hello,\n\n- a <b>\n- **c**\n\nBye"));
+      // no blank line is needed around it, nor a dash at the start of its line
+      assertEquals("<p>Hello,</p><ul><li>a</li><li>- b</li></ul><p>Bye<br>-c<br>- <br>d - e</p>",
+                   toToolText(format, "Hello,\r\n- a\r\n  -  - b\r\nBye\n-c\n- \nd - e"));
+      assertEquals("<ul><li>a</li></ul><p><br></p><ul><li>b</li></ul>", toToolText(format, "- a\n\n\n- b"));
+    }
+  }
+
+  @Test
+  void aListWithNoBlankLineAroundItIsStillEdited() {
+    String text = "Hello:\n- one\n- two\nBye";
+    assertEquals(text, toPlainText(HTML_FORMAT, "<p>Hello:<br>- one<br>- two<br>Bye</p>"));
+    assertEquals("Hello:\n\n- one\n- two\n\nBye", toPlainText(HTML_FORMAT, toToolText(HTML_FORMAT, text)));
+  }
+
   /** What is typed is shown, never read as HTML or Markdown. */
   @ParameterizedTest
   @ValueSource(strings = { "one\n\ntwo\nthree", "* star\n* star", "1. one\n2. two", "**not bold** _nor_ `this`", "# no title",
       "<b>no</b> <script>x</script>", "a & b &amp; &lt;", "\\n", "end\\n\n\n\\r start", "a\n\n\n\nb", "a\n\n\nb",
-      "[no](https://x.y) link", "C:\\new\\notes" })
+      "[no](https://x.y) link", "C:\\new\\notes", "- one\n- two", "a\n\n- <b>one</b> & \\n\n- - two\n- 1. **three**\n\nb",
+      "a\n\n\n\n- b\n\n\n\nc", "- a\n\n- b", "-", "-a\n--", "a - b\n– c" })
   void aTypedTextComesBackAsTyped(String text) {
     for (String format : new String[] { HTML_FORMAT, CONTENT_FORMAT }) {
       String sent = toToolText(format, text);
       assertEquals(text, toPlainText(format, sent));
-      assertTrue(sent.startsWith("<p>"));
+      assertTrue(sent.startsWith("<p>") || sent.startsWith("<ul>"));
     }
     // the post's own rendering changes nothing of it
     assertEquals(toToolText(CONTENT_FORMAT, text), McpToolUtils.contentToHtml(toToolText(CONTENT_FORMAT, text)));
@@ -150,6 +193,8 @@ class EditableTextUtilsTest {
       toPlainText(LINE_FORMAT, "x" + spaces + "x");
       toPlainText(HTML_FORMAT, "x" + spaces + "x");
       toPlainText(HTML_FORMAT, "&".repeat(50_000));
+      toToolText(HTML_FORMAT, "x" + spaces + "-" + spaces);
+      toPlainText(HTML_FORMAT, toToolText(HTML_FORMAT, "- a\n".repeat(12_000)));
     });
   }
 
