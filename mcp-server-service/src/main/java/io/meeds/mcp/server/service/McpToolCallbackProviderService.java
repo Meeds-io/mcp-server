@@ -130,6 +130,14 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     return toolCallbacks;
   }
 
+  /**
+   * Registers a changed tool on the MCP server again and tells its clients.
+   * Adding a tool replaces the one of the same name and tells them already, so
+   * that it isn't missing while they are told. What was cached while it was
+   * being registered is dropped, then they are told again.
+   *
+   * @param toolName the changed tool
+   */
   @SneakyThrows
   public void updateToolDefinition(String toolName) {
     ToolCallback toolCallback = buildToolCallback(toolName);
@@ -140,14 +148,14 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     try {
       McpAsyncServer mcpAsyncServer = applicationContext.getBean(McpAsyncServer.class);
       AsyncToolSpecification asyncToolSpecification = toAsyncToolSpecification(toolCallback, mimeType);
-      mcpAsyncServer.removeTool(toolName);
-      mcpAsyncServer.addTool(asyncToolSpecification);
-      mcpAsyncServer.notifyToolsListChanged();
+      mcpAsyncServer.addTool(asyncToolSpecification).block();
+      mcpServerToolService.notifyToolRegistered(toolName);
+      mcpAsyncServer.notifyToolsListChanged().block();
     } catch (NoSuchBeanDefinitionException e) {
       McpSyncServer mcpSyncServer = applicationContext.getBean(McpSyncServer.class);
       SyncToolSpecification syncToolSpecification = toSyncToolSpecification(toolCallback, mimeType);
-      mcpSyncServer.removeTool(toolName);
       mcpSyncServer.addTool(syncToolSpecification);
+      mcpServerToolService.notifyToolRegistered(toolName);
       mcpSyncServer.notifyToolsListChanged();
     }
     log.info("Tool '{}' Definition Updated on MCP Server", toolName);

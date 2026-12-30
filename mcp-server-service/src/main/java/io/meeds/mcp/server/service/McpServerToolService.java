@@ -31,10 +31,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -59,6 +63,9 @@ import org.exoplatform.services.listener.ListenerService;
 import io.meeds.mcp.server.listener.ToolListener;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.ToolDefinitionMethods;
+import io.meeds.mcp.server.model.ToolDefinitionsConflictException;
+import io.meeds.mcp.server.model.ToolDefinitionsSnapshot;
+import io.meeds.mcp.server.util.McpServerUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 
 import io.modelcontextprotocol.spec.McpSchema.ToolAnnotations;
@@ -67,6 +74,14 @@ import lombok.SneakyThrows;
 import lombok.Synchronized;
 import lombok.extern.slf4j.Slf4j;
 
+/**
+ * The MCP server's tools and their settings. Each server keeps a copy of the
+ * stored tool definitions. At each read it compares that copy with the stored
+ * value, through the setting cache, and builds it again when another server of
+ * the cluster stored a change, so that every server lists and applies the same
+ * definitions. The read that builds it again also tells the listeners of the
+ * change, on its own thread: it may wait there until the MCP clients are told.
+ */
 @Service
 @Slf4j
 public class McpServerToolService {
@@ -96,22 +111,29 @@ public class McpServerToolService {
 
   /**
    * Scope of the per-tool "always ask" flags, kept apart from the tool
-   * definition blob: the blob is memoised per node, while these flags are read
-   * from the setting store on every call so that an administrator's change
-   * holds on every node of a cluster at once.
+   * definition blob: each node holds a copy of the blob, which it compares with
+   * the stored one through the setting cache, while these flags are read from
+   * the setting store, past that cache, on every call, so that an
+   * administrator's change holds on every node of a cluster at once.
    */
   private static final Scope                ALWAYS_ASK_SCOPE              = Scope.APPLICATION.id("AI_AGENT_TOOL_ALWAYS_ASK");
 
   /**
    * Scope of the per-tool "disabled" flags, kept apart from the tool
-   * definition blob for the same reason as {@link #ALWAYS_ASK_SCOPE}: the blob
-   * is memoised per node, while these flags are read from the setting store on
-   * every call, so that a switch-off holds on every node at once. Keyed on the
-   * blob's own key, so that a new key starts with no flag; only a forced
-   * reimport removes them with the blob.
+   * definition blob for the same reason as {@link #ALWAYS_ASK_SCOPE}: these
+   * flags are read from the setting store on every call, so that a switch-off
+   * holds on every node at once, whatever the node's copy of the blob says.
+   * Keyed on the blob's own key, so that a new key starts with no flag; only a
+   * forced reimport removes them with the blob.
    */
   private static final Scope                DISABLED_SCOPE                = Scope.APPLICATION.id("AI_AGENT_TOOL_DISABLED_"
                                                                                                  + TOOLS_KEY);
+
+  /**
+   * How many times a save, or a start's import, reads the stored definitions
+   * and tries to replace them before it gives up.
+   */
+  private static final int                  STORE_ATTEMPTS                = 5;
 
   @Autowired
   private PortalContainer                   container;
@@ -136,10 +158,29 @@ public class McpServerToolService {
 
   private List<ToolListener>                toolListeners                 = new CopyOnWriteArrayList<>();
 
-  @Setter
-  private Map<String, SimpleToolDefinition> toolDefinitions;
+  /**
+   * The listeners added first, which {@code notifyToolRegistered} runs
+   * again.
+   */
+  private final List<ToolListener>          firstToolListeners            = new CopyOnWriteArrayList<>();
 
-  private List<SimpleToolDefinition>        leftOutSavedDefinitions       = Collections.emptyList();
+  private final AtomicReference<ToolDefinitionsSnapshot> snapshot         = new AtomicReference<>();
+
+  /**
+   * Held while the definitions are imported, built from a stored value or
+   * stored. No listener is called while it's held.
+   */
+  private final Object                      registryLock                  = new Object();
+
+  /**
+   * Held while the listeners are told of changed tools, so that changes are
+   * notified one at a time. They run on the thread that saved the change, or
+   * on the one that read a definition another server changed, which can be any
+   * thread, the one of the server's asynchronous listeners included, and may
+   * wait there for the MCP clients. Never taken while this server's definitions
+   * are imported, built or stored.
+   */
+  private final Object                      notificationLock              = new Object();
 
   /**
    * @param methodName the Java method name implementing the tool
@@ -274,8 +315,8 @@ public class McpServerToolService {
 
   /**
    * Tells whether an administrator switched a tool off. The flag is read from
-   * the setting store on every call, past the node's memoised definitions, so
-   * a switch-off or a switch-on made on another node holds here at once; a
+   * the setting store on every call, past the node's copy of the definitions,
+   * so a switch-off or a switch-on made on another node holds here at once; a
    * tool with no stored flag takes the value of its definition. A flag that
    * can't be read counts as switched off.
    *
@@ -434,7 +475,10 @@ public class McpServerToolService {
   /**
    * The scope half of {@link #isAllowedTool(SimpleToolDefinition, Authentication)}:
    * everything but the switched-off flag, so that a listing can memoise it
-   * without freezing a flag another node may change.
+   * without freezing a flag another node may change. It reads this server's
+   * copy of the definitions without comparing it with the stored one: the
+   * listing compares it before this is asked, and a copy built again while the
+   * listing is computed would drop the cached answers from under it.
    *
    * @param toolOrMethodName the MCP tool name or its Java method name
    * @param authentication   the current OAuth authentication, may be null
@@ -442,9 +486,10 @@ public class McpServerToolService {
    *         is unknown
    */
   boolean isScopeAllowedTool(String toolOrMethodName, Authentication authentication) {
-    SimpleToolDefinition toolDefinition = getToolDefinitionByMethodName(toolOrMethodName);
+    Map<String, SimpleToolDefinition> definitions = getLoadedSnapshot().definitions();
+    SimpleToolDefinition toolDefinition = definitions.get(toSnakeCase(toolOrMethodName));
     if (toolDefinition == null) {
-      toolDefinition = getToolDefinition(toolOrMethodName);
+      toolDefinition = definitions.get(toolOrMethodName);
     }
     return toolDefinition != null && isScopeAllowedTool(toolDefinition, authentication);
   }
@@ -474,20 +519,46 @@ public class McpServerToolService {
   }
 
   /**
+   * The definitions this server holds, built again from the stored value when
+   * another server changed it. A change of a tool's title, description, input
+   * schema, approval setting, switched-off state or annotations is notified to
+   * the listeners, as a save on this server is.
+   *
    * @return every known tool definition by name, importing them from the
    *         classpath on first access
    */
   public Map<String, SimpleToolDefinition> getToolDefinitions() {
-    if (MapUtils.isEmpty(toolDefinitions)) {
-      this.retrieveToolDefinitions();
-    }
-    return toolDefinitions;
+    return getUpToDateSnapshot().definitions();
   }
 
   /**
-   * Updates an administrable tool definition, persists the whole set and
-   * notifies listeners so that a running instance picks the change up without
-   * a restart.
+   * Sets the definitions this server holds. The next read that finds a stored
+   * value builds them again from it.
+   *
+   * @param definitions the definitions by tool name, null to import them again
+   *          at the next read
+   */
+  public void setToolDefinitions(Map<String, SimpleToolDefinition> definitions) {
+    snapshot.set(definitions == null ? null : new ToolDefinitionsSnapshot(definitions, Collections.emptyList(), null));
+  }
+
+  /**
+   * Stores new values for one tool and notifies listeners so that a running
+   * instance picks the change up without a restart. The values are applied to
+   * the stored definitions, read past the setting cache, and the result is
+   * stored only while these are unchanged, so that a save changes only the tool
+   * saved, whichever server of a cluster saved the others: the stored
+   * definitions of the tools this server doesn't have are stored back. A
+   * stored value that can't be read is replaced by this server's definitions
+   * with the change. The listeners are also told of the tools that another
+   * server changed since this one last read them.
+   * <p>
+   * An input schema the MCP server can't register is refused before anything is
+   * written. The switched-off flag is written before the definition for a
+   * switch-off, and after it for a switch-on.
+   * <p>
+   * No transaction may be active on the calling thread, see
+   * {@link SettingService#replace}.
    *
    * @param toolName        the MCP tool name
    * @param title           the new title
@@ -496,6 +567,14 @@ public class McpServerToolService {
    * @param requireApproval whether calls must be approved by the end user
    * @param disabled        whether the tool is withdrawn from the server
    * @return the updated tool definition
+   * @throws NullPointerException when no tool has that name
+   * @throws IllegalArgumentException when the MCP server can't register a tool
+   *           with that input schema: null, not a JSON object or not a valid
+   *           JSON Schema. Nothing is written.
+   * @throws ToolDefinitionsConflictException when the stored definitions
+   *           changed at every attempt to store them. As after any failure to
+   *           store them, a switch-off is already written: the tool stays
+   *           switched off.
    */
   @Synchronized
   public ToolDefinition updateToolDefinition(String toolName,
@@ -505,36 +584,43 @@ public class McpServerToolService {
                                              boolean requireApproval,
                                              boolean disabled) {
     log.info("Update AI Agent Tool '{}'", toolName);
-    SimpleToolDefinition existingToolDefinition = this.getToolDefinition(toolName);
-    existingToolDefinition.setTitle(title);
-    existingToolDefinition.setDescription(description);
-    existingToolDefinition.setInputSchema(inputSchema);
-    existingToolDefinition.setRequireApproval(requireApproval);
-    existingToolDefinition.setDisabled(disabled);
-    settingService.set(AI_AGENT_CONTEXT, DISABLED_SCOPE, toolName, SettingValue.create(Boolean.toString(disabled)));
-    if (existingToolDefinition.getAnnotations() == null) {
-      existingToolDefinition.setAnnotations(new ToolAnnotations(title,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                null));
-    } else {
-      existingToolDefinition.setAnnotations(new ToolAnnotations(title,
-                                                                existingToolDefinition.getAnnotations().readOnlyHint(),
-                                                                existingToolDefinition.getAnnotations().destructiveHint(),
-                                                                existingToolDefinition.getAnnotations().idempotentHint(),
-                                                                existingToolDefinition.getAnnotations().openWorldHint(),
-                                                                existingToolDefinition.getAnnotations().returnDirect()));
+    ToolDefinitionsSnapshot previous;
+    ToolDefinitionsSnapshot updated;
+    synchronized (registryLock) {
+      previous = getLoadedSnapshot();
+      Objects.requireNonNull(previous.definitions().get(toolName), () -> "Tool with name '%s' not found".formatted(toolName));
+      McpServerUtils.checkInputSchema(toolName, inputSchema);
+      if (disabled) {
+        saveDisabledFlag(toolName, true);
+      }
+      Consumer<SimpleToolDefinition> update =
+                                            definition -> applyUpdate(definition,
+                                                                      title,
+                                                                      description,
+                                                                      inputSchema,
+                                                                      requireApproval,
+                                                                      disabled);
+      updated = storeToolUpdate(previous, toolName, update);
+      if (!disabled) {
+        saveDisabledFlag(toolName, false);
+      }
+      snapshot.set(updated);
     }
-    this.saveToolsContent(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(withLeftOutSavedDefinitions(toolDefinitions.values()))));
-    toolListeners.forEach(l -> l.handleToolUpdate(toolName));
-    listenerService.broadcast(EVENT_TOOL_UPDATED, toolName, existingToolDefinition);
-    return existingToolDefinition;
+    List<String> toolNames = new ArrayList<>(getChangedToolNames(previous, updated));
+    toolNames.remove(toolName);
+    toolNames.add(toolName);
+    notifyToolUpdates(toolNames);
+    return updated.definitions().get(toolName);
   }
 
   /**
-   * Registers a listener notified whenever a tool definition changes.
+   * Registers a listener notified whenever a tool definition changes. It runs
+   * on the thread that saved the change, or on the one that read a definition
+   * another server changed, which can be any thread, the one of the server's
+   * asynchronous listeners included. It is told of one change at a time, and
+   * may wait there for the MCP clients. A listener must not save a tool: it
+   * would wait for the lock of a save, which can itself wait for the running
+   * notifications.
    *
    * @param listener the listener to add
    */
@@ -545,12 +631,27 @@ public class McpServerToolService {
   /**
    * Registers a listener that is notified before every other one, whatever
    * the order of registration: a cache that must be dropped before any
-   * listener tells a client to read again.
+   * listener tells a client to read again. {@code notifyToolRegistered}
+   * runs it a second time. As any listener, it must not save a tool.
    *
    * @param listener the listener to add
    */
   public void addToolUpdateListenerFirst(ToolListener listener) {
     toolListeners.add(0, listener);
+    firstToolListeners.add(listener);
+  }
+
+  /**
+   * Runs again the listeners added with
+   * {@link #addToolUpdateListenerFirst(ToolListener)}, for the listener that
+   * registers a changed tool on the MCP server: once it is registered and
+   * before the clients are told, since what was cached while it was being
+   * registered may still hold the former tool.
+   *
+   * @param toolName the registered tool
+   */
+  void notifyToolRegistered(String toolName) {
+    firstToolListeners.forEach(listener -> listener.handleToolUpdate(toolName));
   }
 
   /**
@@ -665,69 +766,347 @@ public class McpServerToolService {
   }
 
   /**
+   * @return this server's definitions, imported from the classpath on first
+   *         access
+   */
+  private ToolDefinitionsSnapshot getLoadedSnapshot() {
+    ToolDefinitionsSnapshot current = snapshot.get();
+    if (current == null || MapUtils.isEmpty(current.definitions())) {
+      synchronized (registryLock) {
+        current = snapshot.get();
+        if (current == null || MapUtils.isEmpty(current.definitions())) {
+          retrieveToolDefinitions();
+          current = snapshot.get();
+        }
+      }
+    }
+    return current;
+  }
+
+  /**
+   * @return this server's definitions, built again when the stored value is no
+   *         longer the one they were built from. They are kept when no value is
+   *         stored or when it can't be read.
+   */
+  private ToolDefinitionsSnapshot getUpToDateSnapshot() {
+    ToolDefinitionsSnapshot current = getLoadedSnapshot();
+    String content = readCachedToolsContent();
+    if (content == current.storedContent() || StringUtils.isBlank(content)) { // NOSONAR the cache answers the same instance
+      return current;
+    }
+    if (content.equals(current.storedContent())) {
+      // The next read finds this same instance and compares no text
+      snapshot.compareAndSet(current, current.withStoredContent(content));
+      return current;
+    }
+    return reloadToolDefinitions();
+  }
+
+  /**
+   * Builds this server's definitions again from the stored value, one thread at
+   * a time, stores nothing, then notifies the listeners of the tools that
+   * changed, once the new definitions are the ones any reader gets.
+   *
+   * @return this server's definitions
+   */
+  private ToolDefinitionsSnapshot reloadToolDefinitions() {
+    ToolDefinitionsSnapshot previous;
+    ToolDefinitionsSnapshot reloaded;
+    synchronized (registryLock) {
+      previous = getLoadedSnapshot();
+      // Read again: another thread may have built them while this one waited
+      String content = readCachedToolsContent();
+      if (StringUtils.isBlank(content) || content.equals(previous.storedContent())) {
+        return previous;
+      }
+      try {
+        reloaded = buildSnapshot(previous, content);
+      } catch (Exception e) { // NOSONAR the parser throws checked exceptions it doesn't declare
+        log.warn("The stored tool definitions can't be read ({}): this server keeps its own until the stored value changes",
+                 e.getClass().getSimpleName());
+        log.debug("Stored tool definitions read failure", e);
+        reloaded = previous.withStoredContent(content);
+      }
+      snapshot.set(reloaded);
+    }
+    notifyToolUpdates(getChangedToolNames(previous, reloaded));
+    return reloaded;
+  }
+
+  /**
+   * Applies a change of one tool to the stored definitions and stores the
+   * result while these are unchanged, reading them again when another server
+   * stored meanwhile.
+   *
+   * @param current this server's definitions
+   * @param toolName a tool of these definitions
+   * @param update the change of that tool's definition
+   * @return the definitions stored
+   */
+  private ToolDefinitionsSnapshot storeToolUpdate(ToolDefinitionsSnapshot current,
+                                                  String toolName,
+                                                  Consumer<SimpleToolDefinition> update) {
+    for (int attempt = 0; attempt < STORE_ATTEMPTS; attempt++) {
+      String storedContent = getToolsContent();
+      ToolDefinitionsSnapshot stored = buildSnapshotToSave(current, storedContent);
+      update.accept(stored.definitions().get(toolName));
+      String content = toToolsContent(stored.definitions().values(), stored.leftOutSavedDefinitions());
+      if (replaceToolsContent(storedContent, content)) {
+        return stored.withStoredContent(content);
+      }
+    }
+    String message = "The tool definitions kept changing while tool '%s' was saved, save it again";
+    throw new ToolDefinitionsConflictException(message.formatted(toolName));
+  }
+
+  /**
+   * @return the definitions a save applies its change to: the stored ones, or
+   *         this server's when the stored value can't be read, which the save
+   *         then replaces
+   */
+  private ToolDefinitionsSnapshot buildSnapshotToSave(ToolDefinitionsSnapshot current, String content) {
+    try {
+      return buildSnapshot(current, content);
+    } catch (Exception e) { // NOSONAR the parser throws checked exceptions it doesn't declare
+      log.warn("The stored tool definitions can't be read ({}): the save replaces them with this server's",
+               e.getClass().getSimpleName());
+      return buildSnapshot(current, null);
+    }
+  }
+
+  /**
+   * @param current this server's definitions, which give the tools of the
+   *          registry and their shipped fields
+   * @param content the stored value, or null when none is stored
+   * @return new definitions, of new objects, for the tools of the current ones,
+   *         each with its stored values; a tool the value lacks keeps its
+   *         current ones. The stored definitions of other tools are held beside
+   *         them, to be stored back.
+   */
+  private ToolDefinitionsSnapshot buildSnapshot(ToolDefinitionsSnapshot current, String content) {
+    boolean hasContent = StringUtils.isNotBlank(content);
+    List<SimpleToolDefinition> savedDefinitions = parseSavedDefinitions(content);
+    Map<String, SimpleToolDefinition> savedByName = savedDefinitions.stream()
+                                                                    .collect(Collectors.toMap(SimpleToolDefinition::getName,
+                                                                                              Function.identity(),
+                                                                                              ObjectUtils::firstNonNull));
+    Map<String, SimpleToolDefinition> definitions = new LinkedHashMap<>();
+    current.definitions().forEach((name, definition) -> {
+      SimpleToolDefinition saved = savedByName.get(name);
+      definitions.put(name, saved == null ? new SimpleToolDefinition(definition) : withShippedAddonFields(saved, definition));
+    });
+    List<SimpleToolDefinition> leftOutSavedDefinitions = current.leftOutSavedDefinitions();
+    if (hasContent) {
+      leftOutSavedDefinitions = savedDefinitions.stream()
+                                                .filter(saved -> !definitions.containsKey(saved.getName()))
+                                                .toList();
+    }
+    return new ToolDefinitionsSnapshot(definitions, leftOutSavedDefinitions, content);
+  }
+
+  /**
+   * Applies an administrator's values to a definition no reader holds yet.
+   */
+  private void applyUpdate(SimpleToolDefinition toolDefinition,
+                           String title,
+                           String description,
+                           String inputSchema,
+                           boolean requireApproval,
+                           boolean disabled) {
+    toolDefinition.setTitle(title);
+    toolDefinition.setDescription(description);
+    toolDefinition.setInputSchema(inputSchema);
+    toolDefinition.setRequireApproval(requireApproval);
+    toolDefinition.setDisabled(disabled);
+    ToolAnnotations annotations = toolDefinition.getAnnotations();
+    if (annotations == null) {
+      toolDefinition.setAnnotations(new ToolAnnotations(title, null, null, null, null, null));
+    } else {
+      toolDefinition.setAnnotations(new ToolAnnotations(title,
+                                                        annotations.readOnlyHint(),
+                                                        annotations.destructiveHint(),
+                                                        annotations.idempotentHint(),
+                                                        annotations.openWorldHint(),
+                                                        annotations.returnDirect()));
+    }
+  }
+
+  /**
+   * @return the tools of the updated definitions whose title, description,
+   *         input schema, approval setting, switched-off state or annotations
+   *         differ from the previous ones
+   */
+  private static List<String> getChangedToolNames(ToolDefinitionsSnapshot previous, ToolDefinitionsSnapshot updated) {
+    return updated.definitions()
+                  .entrySet()
+                  .stream()
+                  .filter(entry -> isChanged(previous.definitions().get(entry.getKey()), entry.getValue()))
+                  .map(Map.Entry::getKey)
+                  .toList();
+  }
+
+  private static boolean isChanged(SimpleToolDefinition previous, SimpleToolDefinition updated) {
+    return !Objects.equals(previous.getTitle(), updated.getTitle())
+           || !Objects.equals(previous.getDescription(), updated.getDescription())
+           || !Objects.equals(previous.getInputSchema(), updated.getInputSchema())
+           || previous.isRequireApproval() != updated.isRequireApproval()
+           || previous.isDisabled() != updated.isDisabled()
+           || !Objects.equals(previous.getAnnotations(), updated.getAnnotations());
+  }
+
+  /**
+   * Tells the listeners that tools changed, one change at a time: the
+   * definition is the one this server holds when its turn comes, so that the
+   * last notification of a tool gives its newest definition. A listener that
+   * fails is logged and the others are told.
+   *
+   * @param toolNames the changed tools
+   */
+  private void notifyToolUpdates(List<String> toolNames) {
+    if (toolNames.isEmpty()) {
+      return;
+    }
+    synchronized (notificationLock) {
+      toolNames.forEach(toolName -> {
+        toolListeners.forEach(listener -> runLogged(toolName, () -> listener.handleToolUpdate(toolName)));
+        SimpleToolDefinition definition = snapshot.get().definitions().get(toolName);
+        runLogged(toolName, () -> listenerService.broadcast(EVENT_TOOL_UPDATED, toolName, definition));
+      });
+    }
+  }
+
+  private void runLogged(String toolName, Runnable notification) {
+    try {
+      notification.run();
+    } catch (Exception e) { // NOSONAR a tool listener may throw a checked exception it doesn't declare
+      log.warn("The change of tool '{}' couldn't be applied by a listener", toolName, e);
+    }
+  }
+
+  /**
    * Builds the tool registry: every {@code ai-tool-definitions.json} on the
    * portal classpath, each entry overridden by its persisted version when one
-   * exists, then persisted back as the new reference set. The icon and the
-   * space scope are the add-on's, not the administrator's: they are always
-   * taken from the shipped file, so a booted instance applies a changed one at
-   * its next restart. A tool its file declares with a key this server does not
-   * know is left out of the registry, and its saved definition is persisted
-   * back unchanged, so the administrator's values return with the tool once
-   * the key is known.
+   * exists, then stored back as the new reference set when it differs from the
+   * stored one. It is stored only while the stored value is the one read: a
+   * server that stored meanwhile is never overwritten, its value is read again
+   * and taken. A tool its file declares with a key this server does not know is
+   * left out of the registry, and its saved definition is persisted back
+   * unchanged, so the administrator's values return with the tool once the key
+   * is known; the saved definitions of the other tools this server doesn't have
+   * are dropped. A stored value that can't be read stops the import, so that no
+   * tool is served without its administrator's values: a server can't start on
+   * such a value; it starts once a running server has replaced it, or with a
+   * forced reimport.
    */
   @SneakyThrows
   private void retrieveToolDefinitions() {
-    String toolsContent = getToolsContent();
-    List<SimpleToolDefinition> savedDefinitions;
-    if (!forceReimport && StringUtils.isNotBlank(toolsContent)) {
-      savedDefinitions = McpToolUtils.fromJsonStringBase64(toolsContent)
-                                     .tools()
-                                     .stream()
-                                     .toList();
-    } else {
-      savedDefinitions = Collections.emptyList();
-      settingService.remove(AI_AGENT_CONTEXT, TOOLS_SCOPE);
-      if (forceReimport) {
-        settingService.remove(AI_AGENT_CONTEXT, DISABLED_SCOPE);
-      }
+    String storedContent = getToolsContent();
+    boolean reimport = forceReimport;
+    if (reimport) {
+      settingService.remove(AI_AGENT_CONTEXT, DISABLED_SCOPE);
       forceReimport = false;
     }
     Enumeration<URL> toolDefinitionResources = container.getPortalClassLoader().getResources(AI_TOOLS_JSON_PATH);
-    Set<String> leftOutToolNames = new HashSet<>();
-    List<SimpleToolDefinition> toolDefinitionList = Collections.list(toolDefinitionResources)
+    Set<String> unknownKeyToolNames = new HashSet<>();
+    List<SimpleToolDefinition> shippedDefinitions = Collections.list(toolDefinitionResources)
                                                                .stream()
-                                                               .map(url -> McpToolUtils.parseToolDefinitions(url, leftOutToolNames))
+                                                               .map(url -> McpToolUtils.parseToolDefinitions(url,
+                                                                                                             unknownKeyToolNames))
                                                                .flatMap(Collection::stream)
-                                                               .map(toolDefinition -> savedDefinitions.stream()
-                                                                                                      .filter(t -> t.getName()
-                                                                                                                    .equals(toolDefinition.getName()))
-                                                                                                      .findFirst()
-                                                                                                      .map(saved -> withShippedAddonFields(saved,
-                                                                                                                                           toolDefinition))
-                                                                                                      .orElse(toolDefinition))
                                                                .toList();
+    ToolDefinitionsSnapshot imported = importToolDefinitions(shippedDefinitions,
+                                                             unknownKeyToolNames,
+                                                             reimport ? null : storedContent);
+    try {
+      boolean stored = false;
+      for (int attempt = 0; !stored && attempt < STORE_ATTEMPTS; attempt++) {
+        if (attempt > 0) {
+          storedContent = getToolsContent();
+          imported = importToolDefinitions(shippedDefinitions, unknownKeyToolNames, reimport ? null : storedContent);
+        }
+        stored = imported.storedContent().equals(storedContent)
+                 || replaceToolsContent(storedContent, imported.storedContent());
+      }
+      if (!stored) {
+        if (reimport) {
+          log.warn("The tool definitions aren't reimported: other servers changed the stored ones at each of the {} tries, so they're merged with them",
+                   STORE_ATTEMPTS);
+        }
+        storedContent = getToolsContent();
+        imported = importToolDefinitions(shippedDefinitions, unknownKeyToolNames, storedContent);
+        imported = imported.withStoredContent(storedContent);
+      }
+    } catch (RuntimeException e) {
+      log.warn("The tool definitions couldn't be stored at their import: they're used as imported", e);
+      imported = imported.withStoredContent(storedContent);
+    }
+    snapshot.set(imported);
+  }
+
+  /**
+   * @param shippedDefinitions the definitions of the add-ons' files. The icon
+   *          and the space scope are the add-on's, not the administrator's: they
+   *          are always taken from these, so a booted instance applies a changed
+   *          one at its next restart.
+   * @param leftOutToolNames the tools left out of the registry for a key this
+   *          server does not know, whose saved definitions are kept
+   * @param storedContent the stored value, or null to take the shipped
+   *          definitions alone
+   * @return the registry's definitions, each with its stored values, and the
+   *         value to store for them
+   */
+  private ToolDefinitionsSnapshot importToolDefinitions(List<SimpleToolDefinition> shippedDefinitions,
+                                                        Set<String> leftOutToolNames,
+                                                        String storedContent) {
+    List<SimpleToolDefinition> savedDefinitions = parseSavedDefinitions(storedContent);
+    List<SimpleToolDefinition> toolDefinitionList = shippedDefinitions.stream()
+                                                                      .map(shipped -> withSavedValues(shipped, savedDefinitions))
+                                                                      .toList();
     Set<String> loadedToolNames = toolDefinitionList.stream().map(SimpleToolDefinition::getName).collect(Collectors.toSet());
-    leftOutSavedDefinitions = savedDefinitions.stream()
-                                              .filter(saved -> leftOutToolNames.contains(saved.getName())
-                                                  && !loadedToolNames.contains(saved.getName()))
-                                              .toList();
-    saveToolsContent(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(withLeftOutSavedDefinitions(toolDefinitionList))));
-    toolDefinitions = toolDefinitionList.stream() // NOSONAR
-                                        .collect(Collectors.toMap(ToolDefinition::name,
-                                                                  Function.identity(),
-                                                                  ObjectUtils::firstNonNull));
+    List<SimpleToolDefinition> leftOutSavedDefinitions = savedDefinitions.stream()
+                                                                         .filter(saved -> leftOutToolNames.contains(saved.getName())
+                                                                             && !loadedToolNames.contains(saved.getName()))
+                                                                         .toList();
+    Map<String, SimpleToolDefinition> definitions = toolDefinitionList.stream()
+                                                                      .collect(Collectors.toMap(ToolDefinition::name,
+                                                                                                Function.identity(),
+                                                                                                ObjectUtils::firstNonNull,
+                                                                                                LinkedHashMap::new));
+    return new ToolDefinitionsSnapshot(definitions,
+                                       leftOutSavedDefinitions,
+                                       toToolsContent(definitions.values(), leftOutSavedDefinitions));
+  }
+
+  /**
+   * @param content the stored value, or null when none is stored
+   * @return the definitions it holds, none when it is blank
+   */
+  private static List<SimpleToolDefinition> parseSavedDefinitions(String content) {
+    ToolDefinitionMethods saved = McpToolUtils.fromJsonStringBase64(content);
+    return saved == null ? Collections.emptyList() : saved.tools();
+  }
+
+  private SimpleToolDefinition withSavedValues(SimpleToolDefinition shippedDefinition,
+                                               List<SimpleToolDefinition> savedDefinitions) {
+    return savedDefinitions.stream()
+                           .filter(saved -> saved.getName().equals(shippedDefinition.getName()))
+                           .findFirst()
+                           .map(saved -> withShippedAddonFields(saved, shippedDefinition))
+                           .orElse(shippedDefinition);
   }
 
   /**
    * @param registeredDefinitions the definitions of the registry
-   * @return the definitions to persist: the registry's, followed by the saved
-   *         definitions of the tools left out of it for a key this server does
-   *         not know
+   * @param leftOutSavedDefinitions the saved definitions of tools that aren't
+   *          in it, kept as they are
+   * @return the value to persist: the registry's definitions, followed by the
+   *         left-out ones, as a base64 JSON string
    */
-  private List<SimpleToolDefinition> withLeftOutSavedDefinitions(Collection<SimpleToolDefinition> registeredDefinitions) {
+  private static String toToolsContent(Collection<SimpleToolDefinition> registeredDefinitions,
+                                       List<SimpleToolDefinition> leftOutSavedDefinitions) {
     List<SimpleToolDefinition> definitions = new ArrayList<>(registeredDefinitions);
     definitions.addAll(leftOutSavedDefinitions);
-    return definitions;
+    return McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(definitions));
   }
 
   /**
@@ -775,8 +1154,8 @@ public class McpServerToolService {
   /**
    * Reads the persisted tool definitions from the database, past the setting
    * cache, which answers null on a failed read: a failure must not pass for
-   * an absence, which removes the stored definitions and rewrites them from
-   * the shipped files, administrator edits lost, on every node.
+   * an absence, which would give this server the shipped definitions instead
+   * of the administrator's.
    *
    * @return the persisted tool definitions as a base64 JSON string, or null
    *         when none were persisted yet
@@ -800,15 +1179,33 @@ public class McpServerToolService {
   }
 
   /**
-   * Persists the tool definitions.
-   *
-   * @param content the whole set as a base64 JSON string
+   * @return the persisted tool definitions as the setting cache holds them, as
+   *         a base64 JSON string, or null when none is stored or the read
+   *         failed
    */
-  private void saveToolsContent(String content) {
-    settingService.set(AI_AGENT_CONTEXT,
-                       TOOLS_SCOPE,
-                       TOOLS_KEY,
-                       SettingValue.create(content));
+  private String readCachedToolsContent() {
+    SettingValue<?> settingValue = settingService.get(AI_AGENT_CONTEXT, TOOLS_SCOPE, TOOLS_KEY);
+    return settingValue == null || settingValue.getValue() == null ? null : settingValue.getValue().toString();
+  }
+
+  /**
+   * Persists the tool definitions only while the stored value is the expected
+   * one.
+   *
+   * @param expectedContent the value read, or null when none was stored
+   * @param content the whole set as a base64 JSON string
+   * @return true when the set was stored
+   */
+  private boolean replaceToolsContent(String expectedContent, String content) {
+    SettingValue<String> value = SettingValue.create(content);
+    if (expectedContent == null) {
+      return settingService.setIfAbsent(AI_AGENT_CONTEXT, TOOLS_SCOPE, TOOLS_KEY, value);
+    }
+    return settingService.replace(AI_AGENT_CONTEXT, TOOLS_SCOPE, TOOLS_KEY, SettingValue.create(expectedContent), value);
+  }
+
+  private void saveDisabledFlag(String toolName, boolean disabled) {
+    settingService.set(AI_AGENT_CONTEXT, DISABLED_SCOPE, toolName, SettingValue.create(Boolean.toString(disabled)));
   }
 
 }

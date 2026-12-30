@@ -55,6 +55,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 
+import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -210,6 +211,29 @@ public class McpServerUtils {
                                                                                                 .apply(exchange,
                                                                                                        request))
                                                   .build();
+  }
+
+  /**
+   * Parses and checks a tool's input schema as the registration of the tool on
+   * the MCP server does: a JSON object that is a valid JSON Schema.
+   *
+   * @param toolName the tool's name
+   * @param inputSchema the JSON input schema
+   * @throws IllegalArgumentException when it is null, isn't a JSON object or
+   *           isn't a valid JSON Schema
+   */
+  public static void checkInputSchema(String toolName, String inputSchema) {
+    Map<String, Object> schema;
+    try {
+      schema = JSON_HELPER.fromJson(inputSchema, new ParameterizedTypeReference<Map<String, Object>>() {
+      });
+    } catch (IllegalStateException e) {
+      throw new IllegalArgumentException("The input schema of tool '%s' isn't a JSON object".formatted(toolName), e);
+    }
+    if (schema == null) {
+      throw new IllegalArgumentException("Tool '%s' has no input schema".formatted(toolName));
+    }
+    McpJsonDefaults.getSchemaValidator().assertConforms("Tool '%s' inputSchema".formatted(toolName), schema);
   }
 
   public static MimeType getMimeType(String toolName) {
