@@ -1558,6 +1558,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_sendsIncreasingProgressWhileWaiting() {
+    letCardsExpire();
     McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
     when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
     when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.EXPIRED);
@@ -1642,6 +1643,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_expired_namesThePlaceTheStoreGives() {
+    letCardsExpire();
     when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
     when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.EXPIRED);
     when(approvalStore.getApprovalPlace()).thenReturn("from your notifications or from the approvals drawer at /portal/approvals");
@@ -1716,6 +1718,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_withoutProgressToken_sendsNoProgress() {
+    letCardsExpire();
     McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
     when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
     when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.EXPIRED);
@@ -1765,6 +1768,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_answerBeforeTheExpiry_followsTheFinalState() {
+    letCardsExpire();
     when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
     when(approvalStore.expire(REQUEST_ID)).thenReturn(McpToolApprovalState.APPROVED);
 
@@ -1811,6 +1815,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_expiryFailure_refusedWithAFixedText() {
+    letCardsExpire();
     when(approvalStore.check(REQUEST_ID)).thenThrow(new IllegalStateException("connection reset"));
     when(approvalStore.expire(REQUEST_ID)).thenThrow(new IllegalStateException("connection refused"));
 
@@ -1829,6 +1834,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void awaitOutsideChatApproval_expiryWithoutState_timesOut() {
+    letCardsExpire();
     when(approvalStore.check(REQUEST_ID)).thenReturn(McpToolApprovalState.WAITING);
     when(approvalStore.expire(REQUEST_ID)).thenReturn(null);
 
