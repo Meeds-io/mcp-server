@@ -31,6 +31,9 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.social.core.jpa.storage.SpaceStorage;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -60,6 +63,9 @@ class SpaceMcpToolTest extends IntegrationTestBase {
 
   @Autowired
   private IdentityManager      identityManager;
+
+  @Autowired
+  private SpaceStorage         spaceStorage;
 
   @Test
   void createUpdateAndGetSpace() throws Exception {// NOSONAR
@@ -288,6 +294,72 @@ class SpaceMcpToolTest extends IntegrationTestBase {
     assertThrows(ToolRefusalException.class, () -> spaceMcpTool.declineSpaceInvitation(space.getSpaceId()));
   }
 
+  // --- subspaces -----------------------------------------------------------
+
+  @Test
+  void joinSubspaceWithoutParentMembershipIsRefused() throws Exception {
+    Space subspace = createSubspace(Registration.OPEN);
+    actAs("demo");
+
+    ToolRefusalException refusal = assertThrows(ToolRefusalException.class,
+                                                () -> spaceMcpTool.joinSpace(subspace.getSpaceId()));
+
+    assertEquals("Space '%s' is a subspace: you must be a member of its parent space to join it.".formatted(subspace.getDisplayName()),
+                 refusal.getMessage());
+    assertFalse(spaceService.isMember(reload(subspace), "demo"));
+  }
+
+  @Test
+  void requestToJoinSubspaceWithoutParentMembershipIsRefused() throws Exception {
+    for (Registration registration : List.of(Registration.OPEN, Registration.REQUEST_JOIN)) {
+      Space subspace = createSubspace(registration);
+      actAs("demo");
+
+      ToolRefusalException refusal = assertThrows(ToolRefusalException.class,
+                                                  () -> spaceMcpTool.requestToJoinSpace(subspace.getSpaceId()));
+
+      assertEquals("Space '%s' is a subspace: you must be a member of its parent space to join it.".formatted(subspace.getDisplayName()),
+                   refusal.getMessage());
+      assertFalse(spaceService.isMember(reload(subspace), "demo"));
+      assertFalse(spaceService.isPendingUser(reload(subspace), "demo"));
+      actAs(USERNAME);
+    }
+  }
+
+  @Test
+  void parentMemberJoinsOpenSubspace() throws Exception {
+    Space subspace = createSubspace(Registration.OPEN);
+    addToParent(subspace, "demo");
+    actAs("demo");
+
+    spaceMcpTool.joinSpace(subspace.getSpaceId());
+
+    assertTrue(spaceService.isMember(reload(subspace), "demo"));
+  }
+
+  @Test
+  void parentMemberRequestsToJoinSubspaceWithValidation() throws Exception {
+    Space subspace = createSubspace(Registration.REQUEST_JOIN);
+    addToParent(subspace, "demo");
+    actAs("demo");
+
+    spaceMcpTool.requestToJoinSpace(subspace.getSpaceId());
+
+    assertTrue(spaceService.isPendingUser(reload(subspace), "demo"));
+    assertFalse(spaceService.isMember(reload(subspace), "demo"));
+  }
+
+  @Test
+  void invitedUserRequestsToJoinSubspace() throws Exception {
+    Space subspace = createSubspace(Registration.REQUEST_JOIN);
+    spaceService.addInvitedUser(subspace, "demo");
+    actAs("demo");
+
+    spaceMcpTool.requestToJoinSpace(subspace.getSpaceId());
+
+    assertTrue(spaceService.isMember(reload(subspace), "demo"));
+  }
+
   // --- manager-side join requests ------------------------------------------
 
   @Test
@@ -377,6 +449,26 @@ class SpaceMcpToolTest extends IntegrationTestBase {
                                     Registration.REQUEST_JOIN,
                                     List.of(),
                                     null);
+  }
+
+  private Space createSubspace(Registration registration) throws Exception {
+    identityManager.getOrCreateUserIdentity("demo");
+    SpaceModel parent = createTestSpace();
+    SpaceModel child = registration == Registration.OPEN ? createTestSpace() : createValidationSpace();
+    spaceStorage.saveSpace(spaceService.getSpaceById(child.getSpaceId()), parent.getSpaceId(), false);
+    return spaceService.getSpaceById(child.getSpaceId());
+  }
+
+  private void addToParent(Space subspace, String username) {
+    spaceService.addMember(spaceService.getSpaceById(subspace.getParentSpaceId()), username);
+  }
+
+  private Space reload(Space space) {
+    return spaceService.getSpaceById(space.getSpaceId());
+  }
+
+  private void actAs(String username) {
+    ConversationState.setCurrent(new ConversationState(new Identity(username)));
   }
 
   private long resolveTemplateId() {
