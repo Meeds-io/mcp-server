@@ -21,6 +21,7 @@ package io.meeds.mcp.server.service;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -101,7 +102,7 @@ public class McpToolTextService {
     Map<String, String> shownTexts = readTexts(arguments, formats);
     if (shownTexts.isEmpty()) {
       return CardEdit.refused(Refusal.NOT_EDITABLE, revision);
-    } else if (texts == null || !texts.keySet().equals(shownTexts.keySet()) || texts.containsValue(null)) {
+    } else if (texts == null || !texts.keySet().equals(shownTexts.keySet()) || texts.values().stream().anyMatch(Objects::isNull)) {
       return CardEdit.refused(Refusal.WRONG_TEXTS, revision);
     }
     boolean changed = false;
