@@ -185,7 +185,7 @@ class McpToolItemsCallTest {
                                                       mcpToolGrantService,
                                                       new McpToolSpaceScopeService(spaceScopeResolvers),
                                                       new McpToolPrecheckService(prechecks)).getToolCallbacks()[0];
-    authenticate(MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
+    authenticate(MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID, MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
     ConversationState.setCurrent(new ConversationState(new Identity(USERNAME)));
     request = new MockHttpServletRequest();
     request.addHeader(TOOL_CONTEXT_ID_PARAM, TOOL_CONTEXT_ID);
@@ -333,7 +333,7 @@ class McpToolItemsCallTest {
    */
   @Test
   void anOutsideAppsCallIsRefusedBeforeItsUserIsAsked() {
-    authenticate("outside-app");
+    authenticate(USERNAME, "outside-app");
     request.removeHeader(TOOL_CONTEXT_CONVERSATION_ID_PARAM);
     when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
     lenient().when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
@@ -574,12 +574,12 @@ class McpToolItemsCallTest {
     verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
   }
 
-  private static void authenticate(String clientId) {
+  private static void authenticate(String username, String clientId) {
     List<GrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("SCOPE_mcp.tools.writeWithApproval"));
     DefaultOAuth2AuthenticatedPrincipal principal =
-                                                  new DefaultOAuth2AuthenticatedPrincipal(clientId,
+                                                  new DefaultOAuth2AuthenticatedPrincipal(username,
                                                                                           Map.of(OAuth2TokenIntrospectionClaimNames.SUB,
-                                                                                                 clientId,
+                                                                                                 username,
                                                                                                  OAuth2TokenIntrospectionClaimNames.CLIENT_ID,
                                                                                                  clientId),
                                                                                           authorities);

@@ -949,7 +949,8 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * wait, and traced as denied. A call with no conversation can show no
      * card: it is refused, unless it comes from an outside AI app, for a tool
      * that declares {@code approval_outside_chat}, and an approval store is
-     * installed: it then waits for the user's approval on the platform. Such
+     * installed: it then waits for the user's approval on the platform, or is
+     * refused when its items are accepted one by one. Such
      * a call never uses a standing approval, whatever the add-on's evaluator
      * answers.
      *

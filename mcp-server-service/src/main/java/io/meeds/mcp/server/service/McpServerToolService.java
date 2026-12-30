@@ -985,7 +985,8 @@ public class McpServerToolService {
 
   /**
    * Gives a persisted definition the icon, the space scope, the "always ask"
-   * mark, the {@code readOnlyHint} and {@code approval_outside_chat} of its
+   * mark, the {@code readOnlyHint}, {@code approval_outside_chat} and the
+   * {@code items_argument} of its
    * shipped file, keeping every value the administrator may have edited. The
    * hint tells a read from a write for a
    * call limited to a space, which is checked against the shipped space scope,
@@ -995,7 +996,8 @@ public class McpServerToolService {
    * @param savedDefinition   the persisted definition
    * @param shippedDefinition the definition read from the add-on's file
    * @return the persisted definition, with the shipped icon, space scope,
-   *         "always ask" mark, read-only hint and {@code approval_outside_chat}
+   *         "always ask" mark, read-only hint, {@code approval_outside_chat}
+   *         and {@code items_argument}
    */
   private SimpleToolDefinition withShippedAddonFields(SimpleToolDefinition savedDefinition,
                                                       SimpleToolDefinition shippedDefinition) {
