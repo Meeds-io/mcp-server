@@ -308,6 +308,19 @@ public class McpServerToolService {
   }
 
   /**
+   * Tells which list argument of a tool holds the items the user accepts one by
+   * one, as the add-on that ships it says in its definition
+   * ({@code items_argument}).
+   *
+   * @param toolName the MCP tool name
+   * @return the argument name, or null when a call is approved as a whole
+   */
+  public String getItemsArgument(String toolName) {
+    SimpleToolDefinition toolDefinition = StringUtils.isBlank(toolName) ? null : getToolDefinition(toolName);
+    return toolDefinition == null ? null : StringUtils.trimToNull(toolDefinition.getItemsArgument());
+  }
+
+  /**
    * @return the names of the tools marked "always ask", by the add-on that
    *         ships them or by an administrator, sorted
    * @throws IllegalStateException when the flags can't be read
@@ -972,7 +985,8 @@ public class McpServerToolService {
 
   /**
    * Gives a persisted definition the icon, the space scope, the "always ask"
-   * mark, the {@code readOnlyHint} and {@code approval_outside_chat} of its
+   * mark, the {@code readOnlyHint}, {@code approval_outside_chat} and the
+   * {@code items_argument} of its
    * shipped file, keeping every value the administrator may have edited. The
    * hint tells a read from a write for a
    * call limited to a space, which is checked against the shipped space scope,
@@ -982,7 +996,8 @@ public class McpServerToolService {
    * @param savedDefinition   the persisted definition
    * @param shippedDefinition the definition read from the add-on's file
    * @return the persisted definition, with the shipped icon, space scope,
-   *         "always ask" mark, read-only hint and {@code approval_outside_chat}
+   *         "always ask" mark, read-only hint, {@code approval_outside_chat}
+   *         and {@code items_argument}
    */
   private SimpleToolDefinition withShippedAddonFields(SimpleToolDefinition savedDefinition,
                                                       SimpleToolDefinition shippedDefinition) {
@@ -990,6 +1005,7 @@ public class McpServerToolService {
     savedDefinition.setSpaceScope(shippedDefinition.getSpaceScope());
     savedDefinition.setApprovalOutsideChat(shippedDefinition.isApprovalOutsideChat());
     savedDefinition.setAlwaysAsk(shippedDefinition.isAlwaysAsk());
+    savedDefinition.setItemsArgument(shippedDefinition.getItemsArgument());
     savedDefinition.setAnnotations(withReadOnlyHint(savedDefinition.getAnnotations(),
                                                     shippedDefinition.getAnnotations() == null ? null :
                                                                                                shippedDefinition.getAnnotations()

@@ -121,7 +121,9 @@ public class SimpleToolDefinition implements ToolDefinition {
    * and no standing approval covers it; a read-only token is refused. A call
    * made with the platform's own client follows the usual approval rules;
    * the calls of an agent an outside AI app asks are covered by the AI
-   * add-on, which refuses such a tool there.
+   * add-on, which refuses such a tool there. A tool that declares an
+   * {@code items_argument} too is refused to an outside AI app, before its
+   * user is asked: that approval can't tell which items are accepted.
    * The server marks the
    * approved call for the tool in its tool context, under
    * {@link io.meeds.mcp.server.util.McpServerUtils#TOOL_CONTEXT_PLATFORM_APPROVAL_KEY}.
@@ -141,6 +143,18 @@ public class SimpleToolDefinition implements ToolDefinition {
   @JsonProperty("always_ask")
   @JsonInclude(Include.NON_DEFAULT)
   private boolean         alwaysAsk;
+
+  /**
+   * The list argument whose items the user accepts one by one on the card
+   * (EXO-98465), null when a call is approved as a whole. The tool then writes
+   * only what {@code McpToolUtils.getCurrentAcceptedItems()} says. With
+   * {@code approval_outside_chat}, it is refused to an outside AI app. Owned by the
+   * add-on, like the icon: always read from its file, never from the persisted
+   * copy.
+   */
+  @JsonProperty("items_argument")
+  @JsonInclude(Include.NON_EMPTY)
+  private String          itemsArgument;
 
   /**
    * Builds a definition with no icon.
@@ -170,8 +184,8 @@ public class SimpleToolDefinition implements ToolDefinition {
   }
 
   /**
-   * Copies a definition, its icon, its space scope, its "always ask" mark and its
-   * unknown keys included.
+   * Copies a definition, its icon, its space scope, its "always ask" mark, its
+   * items argument and its unknown keys included.
    *
    * @param simpleToolDefinition the definition to copy
    */
@@ -189,6 +203,7 @@ public class SimpleToolDefinition implements ToolDefinition {
     this.spaceScope = simpleToolDefinition.spaceScope;
     this.approvalOutsideChat = simpleToolDefinition.approvalOutsideChat;
     this.alwaysAsk = simpleToolDefinition.alwaysAsk;
+    this.itemsArgument = simpleToolDefinition.itemsArgument;
   }
 
   @Override

@@ -51,6 +51,7 @@ import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -83,6 +84,7 @@ import io.meeds.mcp.server.constant.McpToolGrantOwnerType;
 import io.meeds.mcp.server.constant.McpToolGrantScope;
 import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.constant.UserToolRequestType;
+import io.meeds.mcp.server.model.AcceptedItems;
 import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantChoice;
@@ -92,8 +94,10 @@ import io.meeds.mcp.server.model.McpToolWaitingApproval;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
+import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
+import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolApprovalStore;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
@@ -379,6 +383,7 @@ class McpToolApprovalServiceTest {
                                                                                                     USERNAME));
     awaitRequestRegistered(REQUEST_ID);
     assertThat(service.keepOnTimeout(REQUEST_ID, USERNAME)).isTrue();
+    letCardsExpire();
 
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class)
                                                               .hasMessageContaining(McpToolApprovalService.KEPT_RESULT);
@@ -453,6 +458,7 @@ class McpToolApprovalServiceTest {
                                               .contains("\"type\":\"APPROVAL_REQUEST\"");
     verify(listenerService, times(1)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), any());
     service.keepOnTimeout(REQUEST_ID, USERNAME);
+    letCardsExpire();
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
@@ -500,6 +506,7 @@ class McpToolApprovalServiceTest {
 
     verify(continuationService, times(1)).sendMessage(any(), eq(COMETD_CHANNEL), any());
     service.keepOnTimeout(REQUEST_ID, USERNAME);
+    letCardsExpire();
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
@@ -1020,6 +1027,220 @@ class McpToolApprovalServiceTest {
     assertThat(handled).isTrue();
     assertThat(getAnswers().get(REQUEST_ID).isApproved()).isTrue();
     verify(grantService).createGrant(request.getGrantRequest(), choice, null);
+  }
+
+  /**
+   * On a card whose items are accepted one by one (EXO-98465), a yes that names
+   * them approves these only, and the card and its answer tell the page so.
+   */
+  @Test
+  @SneakyThrows
+  void itemsAnswerApprovesTheItemsItNames() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<AcceptedItems> future = requestItems(3);
+    answer("items:3,1");
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(1, 3);
+
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
+    assertThat(sent.getAllValues().get(0)).contains("\"itemCount\":\"3\"");
+    assertThat(sent.getAllValues().get(1)).contains("\"acceptedItems\":\"1,3\"", "\"approved\":\"true\"");
+  }
+
+  @Test
+  @SneakyThrows
+  void aNoOnACardWithItemsDeniesTheCall() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<AcceptedItems> future = requestItems(3);
+    answer("false");
+    assertThatThrownBy(() -> future.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolDeniedException.class);
+  }
+
+  /**
+   * A yes that names no item, or one the call doesn't have, approves nothing
+   * and creates no standing approval: a page opened before an upgrade answers
+   * « true » or « always ».
+   */
+  @Test
+  @SneakyThrows
+  void aYesThatDoesNotNameItsItemsRightlyIsRefused() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    when(grantService.parseChoice(any(), any(), any())).thenReturn(new McpToolGrantChoice(McpToolGrantScope.AGENT, 7, false));
+    for (String answer : List.of("true",
+                                 "true:2",
+                                 "always:AGENT:7:ANY",
+                                 "items",
+                                 "items:0",
+                                 "items:4",
+                                 "items:1,1",
+                                 "items:all",
+                                 "items:4:always:AGENT:7:ANY")) {
+      UserToolApprovalRequest request = putRequestAndAnswer(REQUEST_ID, USERNAME);
+      request.setGrantRequest(grantRequest());
+      request.setGrantable(true);
+      request.setItemCount(3);
+      answer(answer);
+      assertChoiceMissing(answer);
+    }
+    verify(grantService, never()).createGrant(any(), any(), any());
+  }
+
+  /**
+   * The page is told why nothing was done, and the model not to try again.
+   */
+  @Test
+  @SneakyThrows
+  void aRefusedYesIsToldToThePageAndTheModel() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<AcceptedItems> future = requestItems(3);
+    answer("true");
+    assertThatThrownBy(() -> future.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolRefusedException.class)
+                                                              .hasMessageContaining("nothing was written")
+                                                              .hasMessageContaining("make no other call");
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
+    assertThat(sent.getAllValues().get(1)).contains("\"approved\":\"false\"", "\"choiceMissing\":\"true\"")
+                                          .doesNotContain("acceptedItems");
+  }
+
+  /**
+   * A card approved as a whole tells nothing of items.
+   */
+  @Test
+  @SneakyThrows
+  void aWholeCardTellsNothingOfItems() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME));
+    awaitRequestRegistered(REQUEST_ID);
+    answer("true");
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
+    assertThat(sent.getAllValues()).noneMatch(json -> json.contains("itemCount") || json.contains("acceptedItems")
+                                                      || json.contains("choiceMissing"));
+  }
+
+  /**
+   * A card sent again asks for its items as the first one did.
+   */
+  @Test
+  @SneakyThrows
+  void aCardWithItemsSentAgainStillAsksThem() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<AcceptedItems> future = requestItems(3);
+    verify(continuationService, timeout(TimeUnit.SECONDS.toMillis(WAIT_SECONDS))).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), any());
+    assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
+    answer("items:1");
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(1);
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, times(3)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
+    assertThat(sent.getAllValues().get(1)).contains("\"resent\":\"true\"", "\"itemCount\":\"3\"");
+  }
+
+  /**
+   * The first answer wins, another user's is refused, and an "Always allow"
+   * whose choice is invalid approves its items once.
+   */
+  @Test
+  void itemsAnswerFollowsTheRulesOfAnyAnswer() {
+    UserToolApprovalRequest request = putRequestAndAnswer(REQUEST_ID, USERNAME);
+    request.setGrantRequest(grantRequest());
+    request.setGrantable(true);
+    request.setItemCount(3);
+    AcceptedItems first = AcceptedItems.ofNumbers("1");
+    assertThatThrownBy(() -> service.receiveItemsAnswer(REQUEST_ID, "another-client", first, false, null))
+      .isInstanceOf(IllegalAccessException.class);
+    assertThat(getAnswers().get(REQUEST_ID).isAnswered()).isFalse();
+
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    answer("items:1:always:AGENT:-1:ANY");
+    answer("items:2,3");
+    UserToolApprovalAnswer answer = getAnswers().get(REQUEST_ID);
+    assertThat(answer.isApproved()).isTrue();
+    assertThat(answer.getAcceptedItems()).isEqualTo(first);
+    verify(grantService, never()).createGrant(any(), any(), any());
+  }
+
+  /**
+   * All of them is the server's word: an answer can't say it, even in code.
+   */
+  @Test
+  @SneakyThrows
+  void allIsNoAnswer() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME).setItemCount(3);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    service.receiveItemsAnswer(REQUEST_ID, WS_CLIENT_ID, AcceptedItems.ALL, false, null);
+    assertChoiceMissing("all");
+  }
+
+  private void assertChoiceMissing(String value) {
+    UserToolApprovalAnswer answer = getAnswers().get(REQUEST_ID);
+    assertThat(answer.isAnswered()).as(value).isTrue();
+    assertThat(answer.isApproved()).as(value).isFalse();
+    assertThat(answer.isChoiceMissing()).as(value).isTrue();
+  }
+
+  /**
+   * "Always allow" on a card with items still approves the named ones only for
+   * this call.
+   */
+  @Test
+  @SneakyThrows
+  void itemsAnswerMayAlwaysAllowToo() {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    McpToolGrantChoice choice = new McpToolGrantChoice(McpToolGrantScope.AGENT, 7, false);
+    when(grantService.parseChoice("AGENT", "7", "ANY")).thenReturn(choice);
+    Future<AcceptedItems> future = requestItems(3);
+    answer("items:2:always:AGENT:7:ANY");
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(2);
+    verify(grantService, times(1)).createGrant(any(), eq(choice), any());
+  }
+
+  /**
+   * A card approved as a whole has no items to name.
+   */
+  @Test
+  @SneakyThrows
+  void itemsAnswerOnACardWithoutItemsIsRefused() {
+    putRequestAndAnswer(REQUEST_ID, USERNAME);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    answer("items:1");
+    UserToolApprovalAnswer answer = getAnswers().get(REQUEST_ID);
+    assertThat(answer.isAnswered()).isTrue();
+    assertThat(answer.isApproved()).isFalse();
+    assertThat(answer.isChoiceMissing()).isTrue();
+  }
+
+  @Test
+  void aCardWithItemsNeedsOne() {
+    assertThatThrownBy(() -> service.requestItemsApproval(REQUEST_ID, "conv", null, "tool", "{}", USERNAME, null, false, null, 0))
+      .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  private Future<AcceptedItems> requestItems(int itemCount) {
+    Future<AcceptedItems> future = cardCalls.submit(() -> service.requestItemsApproval(REQUEST_ID,
+                                                                                       "conv",
+                                                                                       null,
+                                                                                       "tool",
+                                                                                       "{}",
+                                                                                       USERNAME,
+                                                                                       grantRequest(),
+                                                                                       true,
+                                                                                       null,
+                                                                                       itemCount));
+    awaitRequestRegistered(REQUEST_ID);
+    return future;
+  }
+
+  private void answer(String value) {
+    when(channel.getId()).thenReturn(COMETD_CHANNEL);
+    when(message.getData()).thenReturn("answer:%s:%s".formatted(REQUEST_ID, value));
+    when(serverSession.getId()).thenReturn(WS_CLIENT_ID);
+    assertThat(service.new WebSocketServerListener().onMessage(serverSession, channel, message)).isTrue();
   }
 
   /**

@@ -21,6 +21,7 @@ package io.meeds.mcp.server.service;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,6 +44,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.Authentication;
 
+import io.meeds.mcp.server.model.McpToolCallItem;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
@@ -100,6 +102,29 @@ class McpToolPrecheckServiceTest {
                                                      () -> precheckService.check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION));
 
     assertEquals("forms.plan.mismatch", e.getMessage());
+  }
+
+  /**
+   * The items come from the first precheck that tells them; one that fails, or
+   * arguments that can't be read, give none.
+   */
+  @Test
+  void getItems_firstPrecheckThatTellsThem() {
+    McpToolCallPrecheck failing = precheck(true);
+    when(failing.getItems(TOOL, ARGUMENTS, USERNAME)).thenThrow(new IllegalStateException("connection refused"));
+    McpToolCallPrecheck silent = precheck(true);
+    // what a precheck that tells no item answers, and not a mock's empty list
+    when(silent.getItems(TOOL, ARGUMENTS, USERNAME)).thenReturn(null);
+    McpToolCallPrecheck telling = precheck(true);
+    List<McpToolCallItem> items = List.of(new McpToolCallItem("Cost", "One.", "1.", false, true));
+    when(telling.getItems(TOOL, ARGUMENTS, USERNAME)).thenReturn(items);
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(failing, silent, telling));
+    McpToolPrecheckService service = new McpToolPrecheckService(prechecks);
+
+    assertEquals(items, service.getItems(TOOL, ARGUMENTS, USERNAME));
+    assertNull(service.getItems(TOOL, null, USERNAME));
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(failing));
+    assertNull(service.getItems(TOOL, ARGUMENTS, USERNAME));
   }
 
   /**
