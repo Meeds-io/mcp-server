@@ -35,6 +35,7 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
@@ -62,6 +63,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
+import org.springframework.security.oauth2.core.OAuth2TokenIntrospectionClaimNames;
+import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -290,7 +296,9 @@ class EditedCardTest {
 
   @Test
   void aCardWhoseTextIsOpenIsKeptWhenItsTimeEnds() {
-    start(1500L);
+    // looks at the cards often, and ends them only once all is set
+    start(400L);
+    ReflectionTestUtils.setField(service, "timeout", 300000L);
     CompletableFuture<Boolean> opened = card("opened");
     CompletableFuture<Boolean> closed = card("closed");
     CompletableFuture<Boolean> away = card("away");
@@ -309,6 +317,7 @@ class EditedCardTest {
     // closing keeps nothing by itself
     service.editCard("not-keepable", USERNAME, 0, SECOND);
     assertTrue(service.keepForEdit("not-keepable", USERNAME, false));
+    ReflectionTestUtils.setField(service, "timeout", 0L);
     assertEquals(McpToolApprovalService.KEPT_RESULT, assertInstanceOf(UserToolKeptException.class, failure(opened)).getMessage());
     assertInstanceOf(UserToolTimeoutException.class, failure(closed));
     assertInstanceOf(UserToolKeptException.class, failure(away));
@@ -332,6 +341,9 @@ class EditedCardTest {
       request.setEnding(Ending.TIMED_OUT);
       assertFalse(service.keepForEdit(ID, USERNAME, true));
       request.setEnding(null);
+      request.setStopped(true);
+      assertFalse(service.keepForEdit(ID, USERNAME, true));
+      request.setStopped(false);
     }
     page("answer:card-1:true");
     assertTrue(call.get(10, TimeUnit.SECONDS));
@@ -340,30 +352,18 @@ class EditedCardTest {
   /** The id is read on the thread of the call, never on the one of a page. */
   @Test
   void eachStepOfACallCarriesTheIdItsClientGaveIt() throws Exception {
-    MockHttpServletRequest request = new MockHttpServletRequest();
-    request.addHeader(McpToolUtils.TOOL_CONTEXT_ID_PARAM, McpToolUtils.TOOL_CONTEXT_ID);
-    request.addHeader(McpToolUtils.TOOL_CONTEXT_CALL_ID_PARAM, "call-7");
-    threads.shutdownNow();
-    threads = Executors.newCachedThreadPool(runnable -> new Thread(() -> {
-      RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
-      runnable.run();
-    }));
-    CompletableFuture<Boolean> call = card(ID);
-    service.editCard(ID, USERNAME, 0, SECOND);
-    page("answer:card-1:edited:1");
-    assertTrue(call.get(10, TimeUnit.SECONDS));
-    CompletableFuture<Boolean> kept = card("card-2");
-    page("answer:card-2:keep");
-    assertInstanceOf(UserToolKeptException.class, failure(kept));
-    CompletableFuture.runAsync(() -> service.traceToolExecution(UserToolExecution.builder()
-                                                                                 .id(ID)
-                                                                                 .username(USERNAME)
-                                                                                 .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
-                                                                                 .build()),
-                               threads)
-                     .get(10, TimeUnit.SECONDS);
+    callsComeFrom(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
+    publishEachStep();
     assertEquals(6, sent.size());
     sent.forEach(step -> assertEquals("call-7", step.get("callId"), String.valueOf(step.get("type"))));
+  }
+
+  @Test
+  void theIdOfAnotherClientIsNotRead() throws Exception {
+    callsComeFrom("another-client");
+    publishEachStep();
+    assertEquals(6, sent.size());
+    sent.forEach(step -> assertFalse(step.containsKey("callId"), String.valueOf(step.get("type"))));
   }
 
   @Test
@@ -444,6 +444,7 @@ class EditedCardTest {
       answers.get(ID).setClaimed(true);
     }
     assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 0, SECOND));
+    assertFalse(service.keepForEdit(ID, USERNAME, true));
     synchronized (requests().get(ID)) {
       answers.get(ID).setApproved(true);
       answers.get(ID).setAnswered(true);
@@ -534,6 +535,45 @@ class EditedCardTest {
         assertEquals(SECOND, approved.get(id));
       }
     }
+  }
+
+  /** A card edited and approved, one kept, and a step of the call itself. */
+  private void publishEachStep() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    CompletableFuture<Boolean> kept = card("card-2");
+    page("answer:card-2:keep");
+    assertInstanceOf(UserToolKeptException.class, failure(kept));
+    UserToolExecution execution = UserToolExecution.builder()
+                                                   .id(ID)
+                                                   .username(USERNAME)
+                                                   .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
+                                                   .build();
+    CompletableFuture.runAsync(() -> service.traceToolExecution(execution), threads).get(10, TimeUnit.SECONDS);
+  }
+
+  /** Runs each call on a thread that serves a request of this client. */
+  private void callsComeFrom(String clientId) {
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.addHeader(McpToolUtils.TOOL_CONTEXT_ID_PARAM, McpToolUtils.TOOL_CONTEXT_ID);
+    request.addHeader(McpToolUtils.TOOL_CONTEXT_CALL_ID_PARAM, "call-7");
+    DefaultOAuth2AuthenticatedPrincipal principal =
+                                                  new DefaultOAuth2AuthenticatedPrincipal(USERNAME,
+                                                                                          Map.of(OAuth2TokenIntrospectionClaimNames.CLIENT_ID,
+                                                                                                 clientId),
+                                                                                          List.of());
+    OAuth2AccessToken token = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
+                                                    "token",
+                                                    Instant.now(),
+                                                    Instant.now().plusSeconds(60));
+    threads.shutdownNow();
+    threads = Executors.newCachedThreadPool(runnable -> new Thread(() -> {
+      SecurityContextHolder.getContext().setAuthentication(new BearerTokenAuthentication(principal, token, List.of()));
+      RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+      runnable.run();
+    }));
   }
 
   private void start(long timeout) {

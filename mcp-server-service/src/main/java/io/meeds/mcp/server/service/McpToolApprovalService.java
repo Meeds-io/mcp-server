@@ -1036,7 +1036,9 @@ public class McpToolApprovalService {
   /**
    * Marks a waiting card as kept for later once its wait ends, while its user
    * changes its text (EXO-98632), or removes that mark. The mark stays once a
-   * text was accepted, and the one of a user who is away is never removed.
+   * text was accepted, and the one of a user who is away is never removed. A
+   * card has one mark for all the pages of its user: closing the text on one
+   * page removes it for another where it is still open.
    *
    * @param id       the card's request id
    * @param username the user asking, who must be the card's
