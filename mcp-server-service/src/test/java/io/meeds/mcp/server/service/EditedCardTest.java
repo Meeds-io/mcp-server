@@ -66,6 +66,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 
+import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolApprovalRequest.Ending;
@@ -73,6 +74,7 @@ import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
+import io.meeds.mcp.server.service.McpToolApprovalService.ShownCall;
 import io.meeds.social.util.JsonUtils;
 
 /**
@@ -295,6 +297,29 @@ class EditedCardTest {
   }
 
   @Test
+  void onlyItsUserReadsACardAndWhileItWaits() throws Exception {
+    McpToolGrantRequest grantRequest = new McpToolGrantRequest(ID, USERNAME, "send_email", FIRST, null, CONVERSATION, null, false);
+    CompletableFuture<Boolean> call = card(ID, TURN, grantRequest);
+    assertEquals(new ShownCall("send_email", FIRST, PROPOSED, 0), service.getShownCall(ID, USERNAME));
+    service.editCard(ID, USERNAME, 0, SECOND);
+    assertEquals(new ShownCall("send_email", SECOND, PROPOSED, 1), service.getShownCall(ID, USERNAME));
+    assertNull(service.getShownCall(ID, "mary"));
+    assertNull(service.getShownCall(ID, null));
+    assertNull(service.getShownCall("other", USERNAME));
+    assertNull(service.getShownCall(null, USERNAME));
+    UserToolApprovalRequest request = requests().get(ID);
+    synchronized (request) {
+      // the card's end is decided, its call isn't over yet
+      request.setEnding(Ending.TIMED_OUT);
+      assertNull(service.getShownCall(ID, USERNAME));
+      request.setEnding(null);
+    }
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertNull(service.getShownCall(ID, USERNAME));
+  }
+
+  @Test
   void aPageOpenedLaterReceivesTheEditedText() {
     card(ID);
     service.editCard(ID, USERNAME, 0, SECOND);
@@ -446,6 +471,10 @@ class EditedCardTest {
   }
 
   private CompletableFuture<Boolean> card(String id, String turn) {
+    return card(id, turn, null);
+  }
+
+  private CompletableFuture<Boolean> card(String id, String turn, McpToolGrantRequest grantRequest) {
     CompletableFuture<Boolean> call =
                                     CompletableFuture.supplyAsync(() -> {
                                       try {
@@ -457,7 +486,7 @@ class EditedCardTest {
                                                                                  FIRST,
                                                                                  PROPOSED,
                                                                                  USERNAME,
-                                                                                 null,
+                                                                                 grantRequest,
                                                                                  false,
                                                                                  null,
                                                                                  text -> edited.put(id, text)));
