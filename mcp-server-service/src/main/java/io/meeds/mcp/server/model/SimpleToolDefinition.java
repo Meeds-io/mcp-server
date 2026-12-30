@@ -196,7 +196,7 @@ public class SimpleToolDefinition implements ToolDefinition {
 
   /**
    * Copies a definition, its icon, its space scope, its "always ask" mark, its
-   * items argument and its unknown keys included.
+   * items and text arguments and its unknown keys included.
    *
    * @param simpleToolDefinition the definition to copy
    */
