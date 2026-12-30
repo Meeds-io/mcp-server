@@ -25,7 +25,9 @@ import java.util.Map;
  *
  * @param revision   the revision of the card they were read from
  * @param texts      the plain text of each argument, by its name
+ * @param proposed   the plain text of each argument as the assistant proposed
+ *                     it, by its name
  * @param maxLengths the most characters of each one, by its name
  */
-public record CardTexts(int revision, Map<String, String> texts, Map<String, Integer> maxLengths) {
+public record CardTexts(int revision, Map<String, String> texts, Map<String, String> proposed, Map<String, Integer> maxLengths) {
 }

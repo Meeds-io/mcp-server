@@ -74,7 +74,9 @@ public class McpToolTextService {
     }
     Map<String, Integer> maxLengths = new LinkedHashMap<>();
     texts.keySet().forEach(argument -> maxLengths.put(argument, EditableTextUtils.getMaxLength(formats.get(argument))));
-    return new CardTexts(call.revision(), texts, maxLengths);
+    // a card has a text to edit only when the call it was raised for has it
+    Map<String, String> proposed = readTexts(readArguments(call.proposedInput()), formats);
+    return new CardTexts(call.revision(), texts, proposed, maxLengths);
   }
 
   /**

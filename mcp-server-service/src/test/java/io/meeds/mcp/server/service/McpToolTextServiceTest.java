@@ -83,7 +83,10 @@ class McpToolTextServiceTest {
 
   @Test
   void theTextsAreReadWithTheirLimits() {
-    assertEquals(new CardTexts(2, Map.of("subject", "Hello", "body", "One\n\nTwo"), Map.of("subject", 255, "body", 50_000)),
+    assertEquals(new CardTexts(2,
+                               Map.of("subject", "Hello", "body", "One\n\nTwo"),
+                               Map.of("subject", "First", "body", "As made"),
+                               Map.of("subject", 255, "body", 50_000)),
                  service.getTexts(ID, USERNAME));
   }
 
