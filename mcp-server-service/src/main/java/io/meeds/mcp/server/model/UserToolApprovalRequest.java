@@ -91,6 +91,12 @@ public class UserToolApprovalRequest {
   private String                 toolInput;
 
   /**
+   * The call as the assistant made it, of a card whose text may be edited, or
+   * null when it may not.
+   */
+  private String                 proposedInput;
+
+  /**
    * How many times the card's text was changed, going back to the first text
    * included: it only goes up, so that an answer names the text it was given
    * for (EXO-98632).

@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -66,6 +67,7 @@ import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolApprovalRequest.Ending;
+import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
@@ -91,6 +93,8 @@ class EditedCardTest {
 
   private static final String       FIRST        = "{\"text\":\"first\"}";
 
+  private static final String       PROPOSED     = "{\"text\":\"as made\"}";
+
   private static final String       SECOND       = "{\"text\":\"second\"}";
 
   private static final String       THIRD        = "{\"text\":\"third\"}";
@@ -108,6 +112,12 @@ class EditedCardTest {
   private McpToolGrantService       grantService;
 
   private final List<Map<?, ?>>     sent         = new CopyOnWriteArrayList<>();
+
+  /** The call each approved card lets run. */
+  private final Map<String, String> approved     = new ConcurrentHashMap<>();
+
+  /** The last text told for each edited card. */
+  private final Map<String, String> edited       = new ConcurrentHashMap<>();
 
   private final ExecutorService     threads      = Executors.newCachedThreadPool();
 
@@ -138,6 +148,9 @@ class EditedCardTest {
     assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1", "APPROVAL_ANSWER/1"), steps(ID));
     assertEquals(SECOND, last().get("toolInput"));
     assertEquals("true", last().get("approved"));
+    assertEquals(PROPOSED, last().get("proposedInput"));
+    assertEquals(SECOND, approved.get(ID));
+    assertEquals(SECOND, edited.get(ID));
   }
 
   @Test
@@ -166,6 +179,30 @@ class EditedCardTest {
     assertEquals("true", last().get("resent"));
     assertEquals(FIRST, last().get("toolInput"));
     page("answer:card-1:edited:2");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void aCardNobodyEditedStaysAsItWas() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    page("answer:card-1:true");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertEquals(FIRST, approved.get(ID));
+    assertTrue(edited.isEmpty());
+    assertTrue(sent.stream().noneMatch(m -> m.containsKey("revision") || m.containsKey("proposedInput")));
+  }
+
+  @Test
+  void aCardWithNoTextToEditTakesNoEdit() throws Exception {
+    CompletableFuture<Boolean> call = CompletableFuture.supplyAsync(() -> service.requestApproval(ID,
+                                                                                                  CONVERSATION,
+                                                                                                  "tool",
+                                                                                                  FIRST,
+                                                                                                  USERNAME),
+                                                                    threads);
+    awaitSent(ID);
+    assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 0, SECOND));
+    page("answer:card-1:true");
     assertTrue(call.get(10, TimeUnit.SECONDS));
   }
 
@@ -268,16 +305,16 @@ class EditedCardTest {
       sent.add(message);
       return null;
     }).when(continuationService).sendMessage(anyString(), anyString(), anyString());
-    CompletableFuture<Boolean> edited = card(ID);
+    CompletableFuture<Boolean> first = card(ID);
     CompletableFuture<Boolean> other = card("card-2");
     threads.submit(() -> service.editCard(ID, USERNAME, 0, SECOND));
     assertTrue(publishing.await(10, TimeUnit.SECONDS));
     assertInstanceOf(UserToolTimeoutException.class, failure(other));
     Thread.sleep(300);
-    assertFalse(edited.isDone());
+    assertFalse(first.isDone());
     assertEquals(List.of("APPROVAL_REQUEST/null"), steps(ID));
     release.countDown();
-    assertInstanceOf(UserToolTimeoutException.class, failure(edited));
+    assertInstanceOf(UserToolTimeoutException.class, failure(first));
     assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1", "APPROVAL_TIMEOUT/1"), steps(ID));
     assertEquals(SECOND, last().get("toolInput"));
   }
@@ -318,6 +355,7 @@ class EditedCardTest {
       assertEquals(cards.getLast().get("revision"), end.get("revision"));
       if (failure == null) {
         assertEquals("1", end.get("revision"), "a yes to the second text approved another one");
+        assertEquals(SECOND, approved.get(id));
       }
     }
   }
@@ -342,22 +380,35 @@ class EditedCardTest {
 
   private CompletableFuture<Boolean> card(String id, String turn) {
     CompletableFuture<Boolean> call =
-                                    CompletableFuture.supplyAsync(() -> service.requestApproval(id,
-                                                                                                CONVERSATION,
-                                                                                                turn,
-                                                                                                "tool",
-                                                                                                FIRST,
-                                                                                                USERNAME,
-                                                                                                null,
-                                                                                                false,
-                                                                                                null),
-                                                                  threads);
+                                    CompletableFuture.supplyAsync(() -> {
+                                      try {
+                                        approved.put(id,
+                                                     service.requestTextApproval(id,
+                                                                                 CONVERSATION,
+                                                                                 turn,
+                                                                                 "tool",
+                                                                                 FIRST,
+                                                                                 PROPOSED,
+                                                                                 USERNAME,
+                                                                                 null,
+                                                                                 false,
+                                                                                 null,
+                                                                                 text -> edited.put(id, text)));
+                                        return true;
+                                      } catch (UserToolDeniedException e) {
+                                        return false;
+                                      }
+                                    }, threads);
+    awaitSent(id);
+    return call;
+  }
+
+  private void awaitSent(String id) {
     long limit = System.currentTimeMillis() + 10000;
     while (sent.stream().noneMatch(m -> id.equals(m.get("id")))) {
       assertTrue(System.currentTimeMillis() < limit, "the card was never sent");
       Thread.onSpinWait();
     }
-    return call;
   }
 
   private CompletableFuture<Void> race(Runnable action) {

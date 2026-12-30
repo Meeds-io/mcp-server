@@ -45,6 +45,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ON_BEHALF_OF_P
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ORIGIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_OUTPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSAL_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSED_INPUT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
@@ -68,6 +69,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -344,7 +347,65 @@ public class McpToolApprovalService {
                          grantRequest,
                          grantable,
                          offeredConstraint,
-                         0).isApproved();
+                         0,
+                         null,
+                         null).isApproved();
+  }
+
+  /**
+   * Asks the user to approve a call on a card, as {@link #requestApproval}
+   * shows, whose text the user may change first (EXO-98632), and waits for the
+   * answer.
+   *
+   * @param id                the call identifier
+   * @param conversationId    the chat conversation showing the card
+   * @param turnId            the chat turn that started the call, may be null
+   * @param toolName          the tool name shown on the card
+   * @param toolInput         the call input shown on the card
+   * @param proposedInput     the call as the assistant made it
+   * @param username          the user asked
+   * @param grantRequest      the call as the server resolved it
+   * @param grantable         whether the card may offer "Always allow"
+   * @param offeredConstraint the argument limit the card may offer, or null
+   * @param onEdited          receives the last text of an edited card, however
+   *                            it ends, before anything tells its end
+   * @return the call to run: the one the card showed when the user approved it
+   * @throws UserToolDeniedException when the user denied the call
+   * @throws UserToolKeptException when the user kept the card for later
+   * @throws UserToolStoppedException when the answer the call was made for was
+   *           stopped, before the card or while it waited
+   */
+  public String requestTextApproval(String id, // NOSONAR
+                                    String conversationId,
+                                    String turnId,
+                                    String toolName,
+                                    String toolInput,
+                                    String proposedInput,
+                                    String username,
+                                    McpToolGrantRequest grantRequest,
+                                    boolean grantable,
+                                    McpToolGrantConstraint offeredConstraint,
+                                    Consumer<String> onEdited) {
+    AtomicReference<String> approvedInput = new AtomicReference<>(toolInput);
+    UserToolApprovalAnswer approvalAnswer = waitForAnswer(id,
+                                                          conversationId,
+                                                          turnId,
+                                                          toolName,
+                                                          toolInput,
+                                                          username,
+                                                          grantRequest,
+                                                          grantable,
+                                                          offeredConstraint,
+                                                          0,
+                                                          proposedInput,
+                                                          edited -> {
+                                                            approvedInput.set(edited);
+                                                            onEdited.accept(edited);
+                                                          });
+    if (!approvalAnswer.isApproved()) {
+      throw new UserToolDeniedException(DENIED_RESULT);
+    }
+    return approvedInput.get();
   }
 
   /**
@@ -395,7 +456,9 @@ public class McpToolApprovalService {
                                                           grantRequest,
                                                           grantable,
                                                           offeredConstraint,
-                                                          itemCount);
+                                                          itemCount,
+                                                          null,
+                                                          null);
     if (!approvalAnswer.isApproved()) {
       throw new UserToolDeniedException(DENIED_RESULT);
     }
@@ -416,6 +479,10 @@ public class McpToolApprovalService {
    * @param offeredConstraint the argument limit the card may offer, or null
    * @param itemCount         how many items are accepted one by one, 0 when the
    *                            call is approved as a whole
+   * @param proposedInput     the call as the assistant made it, when the card's
+   *                            text may be edited, or null
+   * @param onEdited          receives the last text of an edited card, null
+   *                            when it can't be edited
    * @return the answer, approved or denied
    */
   private UserToolApprovalAnswer waitForAnswer(String id, // NOSONAR
@@ -427,9 +494,12 @@ public class McpToolApprovalService {
                                                McpToolGrantRequest grantRequest,
                                                boolean grantable,
                                                McpToolGrantConstraint offeredConstraint,
-                                               int itemCount) {
+                                               int itemCount,
+                                               String proposedInput,
+                                               Consumer<String> onEdited) {
     UserToolApprovalRequest approvalRequest = new UserToolApprovalRequest(username);
     approvalRequest.setToolInput(toolInput);
+    approvalRequest.setProposedInput(proposedInput);
     approvalRequest.setItemCount(itemCount);
     approvalRequest.setGrantRequest(grantRequest);
     approvalRequest.setGrantable(grantable && grantRequest != null);
@@ -461,6 +531,10 @@ public class McpToolApprovalService {
       endCard(approvalRequest, approvalAnswer);
       userRequests.remove(id);
       userAnswers.remove(id);
+    }
+    if (approvalRequest.getRevision() > 0) {
+      // nothing changes it any more: the card ended
+      onEdited.accept(approvalRequest.getToolInput());
     }
     return publishEnd(id, conversationId, turnId, toolName, username, approvalRequest, approvalAnswer);
   }
@@ -541,8 +615,8 @@ public class McpToolApprovalService {
    * @param revision  the revision the edit was made on
    * @param toolInput the whole call with its new text, already checked
    * @return the card's revision after the edit, or empty when nothing was
-   *         changed: the card doesn't wait for this user, or shows another
-   *         revision
+   *         changed: the card doesn't wait for this user, has no text to edit,
+   *         or shows another revision
    */
   OptionalInt editCard(String id, String username, int revision, String toolInput) {
     UserToolApprovalRequest approvalRequest = id == null ? null : userRequests.get(id);
@@ -556,13 +630,14 @@ public class McpToolApprovalService {
       int edited;
       synchronized (approvalRequest) {
         if (!isWaiting(approvalRequest, approvalAnswer) || approvalRequest.getRevision() != revision
-            || approvalRequest.getPublishedParameters() == null) {
+            || approvalRequest.getProposedInput() == null || approvalRequest.getPublishedParameters() == null) {
           return OptionalInt.empty();
         }
         edited = revision + 1;
         parameters = new HashMap<>(approvalRequest.getPublishedParameters());
         parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
         parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(edited));
+        putProposedInput(parameters, approvalRequest.getProposedInput());
         // a standing approval is given for a call as the assistant makes it
         parameters.put(AI_AGENT_TOOL_GRANTABLE_PARAM, "false");
         approvalRequest.setToolInput(toolInput);
@@ -688,13 +763,10 @@ public class McpToolApprovalService {
     UserToolApprovalAnswer approvalAnswer = new UserToolApprovalAnswer(approver);
     approvalAnswer.setAnswered(true);
     approvalAnswer.setApproved(approved);
-    sendApprovalAnswer(grantRequest.requestId(),
-                       null,
-                       toolName,
-                       grantRequest.toolInput(),
-                       approver,
-                       approvalAnswer,
-                       grantRequest);
+    UserToolApprovalRequest approvalRequest = new UserToolApprovalRequest(approver);
+    approvalRequest.setGrantRequest(grantRequest);
+    approvalRequest.setToolInput(grantRequest.toolInput());
+    sendApprovalAnswer(grantRequest.requestId(), null, toolName, approver, approvalAnswer, approvalRequest);
   }
 
   /**
@@ -1151,6 +1223,7 @@ public class McpToolApprovalService {
     if (toolExecution.getRunId() != null) {
       parameters.put(AI_AGENT_TOOL_RUN_ID_PARAM, String.valueOf(toolExecution.getRunId()));
     }
+    putProposedInput(parameters, toolExecution.getProposedInput());
     putTurnId(parameters, toolExecution.getTurnId());
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());
@@ -1461,6 +1534,7 @@ public class McpToolApprovalService {
     }
     if (approvalRequest.getRevision() > 0) {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
+      putProposedInput(parameters, approvalRequest.getProposedInput());
     }
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
@@ -1508,12 +1582,24 @@ public class McpToolApprovalService {
     putTurnId(parameters, turnId);
     if (approvalRequest.getRevision() > 0) {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
+      putProposedInput(parameters, approvalRequest.getProposedInput());
     }
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
                                     JsonUtils.toJsonString(parameters));
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+  }
+
+  /**
+   * @param parameters    the parameters of a step
+   * @param proposedInput the call as the assistant made it, or null when its
+   *                        text wasn't edited
+   */
+  private static void putProposedInput(Map<String, String> parameters, String proposedInput) {
+    if (proposedInput != null) {
+      parameters.put(AI_AGENT_TOOL_PROPOSED_INPUT_PARAM, String.valueOf(redactBase64ForPublication(proposedInput)));
+    }
   }
 
   /**

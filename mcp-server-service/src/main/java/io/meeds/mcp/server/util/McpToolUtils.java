@@ -369,6 +369,12 @@ public class McpToolUtils {
   public static final String        AI_AGENT_TOOL_REVISION_PARAM                  = "revision";
 
   /**
+   * Parameter of each step of a call whose text was edited: the call as the
+   * assistant made it, by which it recognizes it.
+   */
+  public static final String        AI_AGENT_TOOL_PROPOSED_INPUT_PARAM            = "proposedInput";
+
+  /**
    * What {@link #inlineMarkdownToHtml(String)} keeps as typed: a backslash, an
    * underscore, and the stars between two letters or figures (« 10*20*30 »). An
    * HTML tag is matched first, so that nothing changes in it.
