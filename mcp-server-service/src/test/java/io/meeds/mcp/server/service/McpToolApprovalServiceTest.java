@@ -383,6 +383,7 @@ class McpToolApprovalServiceTest {
                                                                                                     USERNAME));
     awaitRequestRegistered(REQUEST_ID);
     assertThat(service.keepOnTimeout(REQUEST_ID, USERNAME)).isTrue();
+    letCardsExpire();
 
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class)
                                                               .hasMessageContaining(McpToolApprovalService.KEPT_RESULT);
@@ -457,6 +458,7 @@ class McpToolApprovalServiceTest {
                                               .contains("\"type\":\"APPROVAL_REQUEST\"");
     verify(listenerService, times(1)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), any());
     service.keepOnTimeout(REQUEST_ID, USERNAME);
+    letCardsExpire();
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
@@ -504,6 +506,7 @@ class McpToolApprovalServiceTest {
 
     verify(continuationService, times(1)).sendMessage(any(), eq(COMETD_CHANNEL), any());
     service.keepOnTimeout(REQUEST_ID, USERNAME);
+    letCardsExpire();
     assertThatThrownBy(() -> future.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolKeptException.class);
   }
 
@@ -1519,6 +1522,7 @@ class McpToolApprovalServiceTest {
    */
   @Test
   void recordOutsideChatApproval_recordsTheCallWithItsWait() {
+    letCardsExpire();
     when(approvalStore.register(any())).thenReturn(true, false);
 
     assertThat(service.isOutsideChatApprovalAvailable()).isTrue();
