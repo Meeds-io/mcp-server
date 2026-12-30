@@ -61,20 +61,26 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mortbay.cometd.continuation.EXoContinuationBayeux;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.ws.frameworks.cometd.ContinuationService;
 
+import io.meeds.mcp.server.constant.UserToolRequestType;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
 import io.meeds.mcp.server.model.UserToolApprovalRequest.Ending;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolKeptException;
+import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolStoppedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.service.McpToolApprovalService.ShownCall;
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.util.JsonUtils;
 
 /**
@@ -123,7 +129,7 @@ class EditedCardTest {
   /** The last text told for each edited card. */
   private final Map<String, String> edited       = new ConcurrentHashMap<>();
 
-  private final ExecutorService     threads      = Executors.newCachedThreadPool();
+  private ExecutorService           threads      = Executors.newCachedThreadPool();
 
   private McpToolApprovalService    service;
 
@@ -280,6 +286,84 @@ class EditedCardTest {
     page("answer:card-1:keep:1");
     assertInstanceOf(UserToolKeptException.class, failure(call));
     assertEquals(List.of("APPROVAL_KEPT", SECOND, "1"), List.of(last().get("type"), last().get("toolInput"), last().get("revision")));
+  }
+
+  @Test
+  void aCardWhoseTextIsOpenIsKeptWhenItsTimeEnds() {
+    start(1500L);
+    CompletableFuture<Boolean> opened = card("opened");
+    CompletableFuture<Boolean> closed = card("closed");
+    CompletableFuture<Boolean> away = card("away");
+    CompletableFuture<Boolean> edits = card("edits");
+    CompletableFuture<Boolean> notKeepable = card("not-keepable");
+    assertTrue(service.keepForEdit("opened", USERNAME, true));
+    assertTrue(service.keepForEdit("closed", USERNAME, true));
+    assertTrue(service.keepForEdit("closed", USERNAME, false));
+    // closing the text never removes the mark of a user who is away
+    assertTrue(service.keepOnTimeout("away", USERNAME));
+    assertTrue(service.keepForEdit("away", USERNAME, false));
+    // nor the one of an accepted text
+    assertTrue(service.keepForEdit("edits", USERNAME, true));
+    service.editCard("edits", USERNAME, 0, SECOND);
+    assertTrue(service.keepForEdit("edits", USERNAME, false));
+    // closing keeps nothing by itself
+    service.editCard("not-keepable", USERNAME, 0, SECOND);
+    assertTrue(service.keepForEdit("not-keepable", USERNAME, false));
+    assertEquals(McpToolApprovalService.KEPT_RESULT, assertInstanceOf(UserToolKeptException.class, failure(opened)).getMessage());
+    assertInstanceOf(UserToolTimeoutException.class, failure(closed));
+    assertInstanceOf(UserToolKeptException.class, failure(away));
+    assertEquals(McpToolApprovalService.KEPT_RESULT + McpToolApprovalService.KEPT_EDITED_MARK,
+                 assertInstanceOf(UserToolKeptException.class, failure(edits)).getMessage());
+    assertInstanceOf(UserToolTimeoutException.class, failure(notKeepable));
+  }
+
+  @Test
+  void onlyItsUserKeepsACardThatWaitsAndHasAText() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    assertFalse(service.keepForEdit(ID, "mary", true));
+    assertFalse(service.keepForEdit(ID, null, true));
+    assertFalse(service.keepForEdit(null, USERNAME, true));
+    assertFalse(service.keepForEdit("other", USERNAME, true));
+    UserToolApprovalRequest request = requests().get(ID);
+    synchronized (request) {
+      request.setProposedInput(null);
+      assertFalse(service.keepForEdit(ID, USERNAME, true));
+      request.setProposedInput(PROPOSED);
+      request.setEnding(Ending.TIMED_OUT);
+      assertFalse(service.keepForEdit(ID, USERNAME, true));
+      request.setEnding(null);
+    }
+    page("answer:card-1:true");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  /** The id is read on the thread of the call, never on the one of a page. */
+  @Test
+  void eachStepOfACallCarriesTheIdItsClientGaveIt() throws Exception {
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.addHeader(McpToolUtils.TOOL_CONTEXT_ID_PARAM, McpToolUtils.TOOL_CONTEXT_ID);
+    request.addHeader(McpToolUtils.TOOL_CONTEXT_CALL_ID_PARAM, "call-7");
+    threads.shutdownNow();
+    threads = Executors.newCachedThreadPool(runnable -> new Thread(() -> {
+      RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+      runnable.run();
+    }));
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    CompletableFuture<Boolean> kept = card("card-2");
+    page("answer:card-2:keep");
+    assertInstanceOf(UserToolKeptException.class, failure(kept));
+    CompletableFuture.runAsync(() -> service.traceToolExecution(UserToolExecution.builder()
+                                                                                 .id(ID)
+                                                                                 .username(USERNAME)
+                                                                                 .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_START)
+                                                                                 .build()),
+                               threads)
+                     .get(10, TimeUnit.SECONDS);
+    assertEquals(6, sent.size());
+    sent.forEach(step -> assertEquals("call-7", step.get("callId"), String.valueOf(step.get("type"))));
   }
 
   @Test

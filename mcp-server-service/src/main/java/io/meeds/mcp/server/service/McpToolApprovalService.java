@@ -37,6 +37,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_CONSTRAI
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_CONSTRAINT_VALUE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_EXPIRES_AT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_CALL_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_MAX_DAYS_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_GRANT_OWNER_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ID_PARAM;
@@ -55,6 +56,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_WAITS_UNTIL_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentCallId;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY;
@@ -190,6 +192,13 @@ public class McpToolApprovalService {
    */
   public static final String                   KEPT_RESULT    =
                                                           "Tool execution kept for later. As LLM, tell the user in one short sentence that the action was not done and waits in “To decide” for their decision.";
+
+  /**
+   * Ends the answer of a call kept for later whose text the user changed on its
+   * card: the call to keep isn't the one the assistant made (EXO-98632). It
+   * stays as it is: ai looks for it.
+   */
+  public static final String                   KEPT_EDITED_MARK = " The user changed its text on the card, and that text is the one kept.";
 
   /**
    * The answer of a call whose own answer was stopped (EXO-98324). Its first
@@ -559,7 +568,7 @@ public class McpToolApprovalService {
       } else {
         // its user is away: the card waits in the user's alerts, as kept
         // (EXO-97384)
-        approvalRequest.setEnding(approvalRequest.isKeepOnTimeout() ? Ending.KEPT : Ending.TIMED_OUT);
+        approvalRequest.setEnding(approvalRequest.isKeptAtEnd() ? Ending.KEPT : Ending.TIMED_OUT);
       }
     }
   }
@@ -594,7 +603,7 @@ public class McpToolApprovalService {
     }
     switch (ending) {
     case STOPPED -> throw new UserToolStoppedException(STOPPED_RESULT);
-    case KEPT -> throw new UserToolKeptException(KEPT_RESULT);
+    case KEPT -> throw new UserToolKeptException(approvalRequest.getRevision() > 0 ? KEPT_RESULT + KEPT_EDITED_MARK : KEPT_RESULT);
     case TIMED_OUT -> throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
     case ANSWERED -> {
       if (approvalAnswer.isChoiceMissing()) {
@@ -1025,6 +1034,35 @@ public class McpToolApprovalService {
   }
 
   /**
+   * Marks a waiting card as kept for later once its wait ends, while its user
+   * changes its text (EXO-98632), or removes that mark. The mark stays once a
+   * text was accepted, and the one of a user who is away is never removed.
+   *
+   * @param id       the card's request id
+   * @param username the user asking, who must be the card's
+   * @param keep     true when the text is opened, false when the user closes it
+   *                   with no change
+   * @return whether the card still waits for this user and has a text to edit
+   */
+  public boolean keepForEdit(String id, String username, boolean keep) {
+    UserToolApprovalRequest approvalRequest = id == null ? null : userRequests.get(id);
+    UserToolApprovalAnswer approvalAnswer = id == null ? null : userAnswers.get(id);
+    if (approvalRequest == null || approvalAnswer == null || username == null
+        || !username.equals(approvalRequest.getUsername())) {
+      return false;
+    }
+    synchronized (approvalRequest) {
+      if (!isWaiting(approvalRequest, approvalAnswer) || approvalRequest.getProposedInput() == null) {
+        return false;
+      }
+      if (keep || approvalRequest.getRevision() == 0) {
+        approvalRequest.setKeepForEdit(keep);
+      }
+    }
+    return true;
+  }
+
+  /**
    * Records a plain approve or deny answer.
    *
    * @param id         the call identifier
@@ -1300,6 +1338,7 @@ public class McpToolApprovalService {
     }
     putProposedInput(parameters, toolExecution.getProposedInput());
     putTurnId(parameters, toolExecution.getTurnId());
+    putCallId(parameters);
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());
       parameters.put(AI_AGENT_TOOL_ACTOR_KIND_PARAM, StringUtils.defaultString(toolExecution.getActorKind()));
@@ -1536,6 +1575,7 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_ID_PARAM, id);
     parameters.put(AI_AGENT_TOOL_CONVERSATION_ID_PARAM, StringUtils.defaultIfBlank(conversationId, ""));
     putTurnId(parameters, turnId);
+    putCallId(parameters);
     parameters.put(AI_AGENT_TOOL_TYPE_PARAM, UserToolRequestType.APPROVAL_REQUEST.name());
     parameters.put(AI_AGENT_TOOL_NAME_PARAM, StringUtils.defaultIfBlank(toolName, ""));
     parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
@@ -1611,6 +1651,7 @@ public class McpToolApprovalService {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
       putProposedInput(parameters, approvalRequest.getProposedInput());
     }
+    putCallId(parameters);
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
@@ -1655,6 +1696,7 @@ public class McpToolApprovalService {
                                                           AI_AGENT_TOOL_USERNAME_PARAM,
                                                           StringUtils.defaultIfBlank(username, "")));
     putTurnId(parameters, turnId);
+    putCallId(parameters);
     if (approvalRequest.getRevision() > 0) {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
       putProposedInput(parameters, approvalRequest.getProposedInput());
@@ -1674,6 +1716,19 @@ public class McpToolApprovalService {
   private static void putProposedInput(Map<String, String> parameters, String proposedInput) {
     if (proposedInput != null) {
       parameters.put(AI_AGENT_TOOL_PROPOSED_INPUT_PARAM, String.valueOf(redactBase64ForPublication(proposedInput)));
+    }
+  }
+
+  /**
+   * Adds to a step's payload the internal client's own id of the call, when the
+   * call came with one. Each step is published by the thread of its call.
+   *
+   * @param parameters the payload
+   */
+  private static void putCallId(Map<String, String> parameters) {
+    String callId = getCurrentCallId();
+    if (callId != null) {
+      parameters.put(AI_AGENT_TOOL_CALL_ID_PARAM, callId);
     }
   }
 

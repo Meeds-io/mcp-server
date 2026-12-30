@@ -59,6 +59,12 @@ public class UserToolApprovalRequest {
   private volatile boolean       keepOnTimeout;
 
   /**
+   * Whether the card is kept for later when its wait ends because its user
+   * opened its text to change it, and could lose it (EXO-98632).
+   */
+  private boolean                keepForEdit;
+
+  /**
    * The answer the card was raised for, or null when nothing identifies it
    * (EXO-98324).
    */
@@ -142,6 +148,16 @@ public class UserToolApprovalRequest {
    */
   public boolean tellRevision(String wsClientId) {
     return !Integer.valueOf(revision).equals(toldRevisions.put(wsClientId, revision));
+  }
+
+  /**
+   * To be called with the card's lock held.
+   *
+   * @return whether the card, once its wait ends with no answer, waits for its
+   *         user instead of timing out
+   */
+  public boolean isKeptAtEnd() {
+    return keepOnTimeout || keepForEdit;
   }
 
   /**
