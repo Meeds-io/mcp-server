@@ -81,4 +81,14 @@ class AcceptedItemsTest {
     assertTrue(AcceptedItems.ALL.isWithin(1));
   }
 
+  /**
+   * A very long answer is read without filling the stack. Mutant: the numbers
+   * matched with a group that can go back.
+   */
+  @Test
+  void aVeryLongAnswerIsRead() {
+    assertNull(AcceptedItems.ofNumbers("1" + ",1".repeat(200_000)));
+    assertNull(AcceptedItems.ofValue("1" + ",1".repeat(200_000) + ","));
+  }
+
 }

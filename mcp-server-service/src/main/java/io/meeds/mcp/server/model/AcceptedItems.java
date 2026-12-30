@@ -43,7 +43,8 @@ public record AcceptedItems(boolean all, List<Integer> numbers) {
 
   private static final String       ALL_VALUE = "all";
 
-  private static final Pattern      NUMBERS   = Pattern.compile("[1-9]\\d{0,3}(?:,[1-9]\\d{0,3})*");
+  /** Never goes back over the numbers it read, so a very long value can't fill the stack. */
+  private static final Pattern      NUMBERS   = Pattern.compile("[1-9]\\d{0,3}(?:,[1-9]\\d{0,3})*+");
 
   /**
    * @param all whether all the items are accepted
