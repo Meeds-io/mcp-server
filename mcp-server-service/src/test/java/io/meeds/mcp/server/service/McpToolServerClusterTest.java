@@ -37,6 +37,7 @@ import static org.mockito.Mockito.verify;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +62,7 @@ import org.exoplatform.services.listener.ListenerService;
 
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.ToolDefinitionMethods;
+import io.meeds.mcp.server.model.ToolDefinitionsConflictException;
 import io.meeds.mcp.server.model.ToolDefinitionsSnapshot;
 import io.meeds.mcp.server.util.McpToolUtils;
 
@@ -173,8 +175,8 @@ class McpToolServerClusterTest {
     String stored = cluster.storedDefinitionsValue();
     cluster.refuseEveryReplace();
 
-    IllegalStateException failure = assertThrows(IllegalStateException.class,
-                                                 () -> save(serverB, BETA_TOOL, EDITED_ON_B, false));
+    ToolDefinitionsConflictException failure = assertThrows(ToolDefinitionsConflictException.class,
+                                                            () -> save(serverB, BETA_TOOL, EDITED_ON_B, false));
 
     assertTrue(failure.getMessage().contains(BETA_TOOL));
     assertEquals(5, cluster.replaceCalls());
@@ -331,10 +333,10 @@ class McpToolServerClusterTest {
   void aSwitchOffHoldsBeforeTheDefinitionAndASwitchOnOnlyAfterIt() {
     cluster.refuseEveryReplace();
 
-    assertThrows(IllegalStateException.class, () -> switchTool(serverB, ALPHA_TOOL, true));
+    assertThrows(ToolDefinitionsConflictException.class, () -> switchTool(serverB, ALPHA_TOOL, true));
     assertTrue(serverA.isToolDisabled(ALPHA_TOOL));
 
-    assertThrows(IllegalStateException.class, () -> switchTool(serverB, ALPHA_TOOL, false));
+    assertThrows(ToolDefinitionsConflictException.class, () -> switchTool(serverB, ALPHA_TOOL, false));
     assertTrue(serverA.isToolDisabled(ALPHA_TOOL));
   }
 
@@ -404,10 +406,12 @@ class McpToolServerClusterTest {
   void aSaveWithASchemaThatCannotBeRegisteredStoresNothing() {
     int writes = cluster.writes();
 
-    assertThrows(IllegalStateException.class,
-                 () -> serverB.updateToolDefinition(ALPHA_TOOL, "Alpha", EDITED_ON_B, "not a schema", false, true));
-    assertThrows(IllegalArgumentException.class,
-                 () -> serverB.updateToolDefinition(ALPHA_TOOL, "Alpha", EDITED_ON_B, "{\"type\":\"objet\"}", false, true));
+    // Not JSON, not a JSON object, the JSON null, none, and an invalid JSON Schema
+    for (String schema : Arrays.asList("not a schema", "[]", "null", null, "{\"type\":\"objet\"}")) {
+      assertThrows(IllegalArgumentException.class,
+                   () -> serverB.updateToolDefinition(ALPHA_TOOL, "Alpha", EDITED_ON_B, schema, false, true),
+                   () -> "Schema " + schema);
+    }
 
     assertEquals(writes, cluster.writes());
     assertTrue(toldOnB.isEmpty());

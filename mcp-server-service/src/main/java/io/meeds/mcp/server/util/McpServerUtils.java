@@ -219,12 +219,17 @@ public class McpServerUtils {
    *
    * @param toolName the tool's name
    * @param inputSchema the JSON input schema
-   * @throws IllegalStateException when it can't be read as a JSON object
-   * @throws IllegalArgumentException when it is null or not a valid JSON Schema
+   * @throws IllegalArgumentException when it is null, isn't a JSON object or
+   *           isn't a valid JSON Schema
    */
   public static void checkInputSchema(String toolName, String inputSchema) {
-    Map<String, Object> schema = JSON_HELPER.fromJson(inputSchema, new ParameterizedTypeReference<Map<String, Object>>() {
-    });
+    Map<String, Object> schema;
+    try {
+      schema = JSON_HELPER.fromJson(inputSchema, new ParameterizedTypeReference<Map<String, Object>>() {
+      });
+    } catch (IllegalStateException e) {
+      throw new IllegalArgumentException("The input schema of tool '%s' isn't a JSON object".formatted(toolName), e);
+    }
     if (schema == null) {
       throw new IllegalArgumentException("Tool '%s' has no input schema".formatted(toolName));
     }

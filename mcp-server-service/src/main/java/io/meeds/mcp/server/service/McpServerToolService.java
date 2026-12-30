@@ -63,6 +63,7 @@ import org.exoplatform.services.listener.ListenerService;
 import io.meeds.mcp.server.listener.ToolListener;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.ToolDefinitionMethods;
+import io.meeds.mcp.server.model.ToolDefinitionsConflictException;
 import io.meeds.mcp.server.model.ToolDefinitionsSnapshot;
 import io.meeds.mcp.server.util.McpServerUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
@@ -78,7 +79,8 @@ import lombok.extern.slf4j.Slf4j;
  * stored tool definitions. At each read it compares that copy with the stored
  * value, through the setting cache, and builds it again when another server of
  * the cluster stored a change, so that every server lists and applies the same
- * definitions.
+ * definitions. The read that builds it again also tells the listeners of the
+ * change, on its own thread: it may wait there until the MCP clients are told.
  */
 @Service
 @Slf4j
@@ -567,9 +569,12 @@ public class McpServerToolService {
    * @return the updated tool definition
    * @throws NullPointerException when no tool has that name
    * @throws IllegalArgumentException when the MCP server can't register a tool
-   *           with that input schema
-   * @throws IllegalStateException when the input schema isn't a JSON object, or
-   *           when the stored definitions changed at every attempt to store them
+   *           with that input schema: null, not a JSON object or not a valid
+   *           JSON Schema. Nothing is written.
+   * @throws ToolDefinitionsConflictException when the stored definitions
+   *           changed at every attempt to store them. As after any failure to
+   *           store them, a switch-off is already written: the tool stays
+   *           switched off.
    */
   @Synchronized
   public ToolDefinition updateToolDefinition(String toolName,
@@ -851,7 +856,7 @@ public class McpServerToolService {
       }
     }
     String message = "The tool definitions kept changing while tool '%s' was saved, save it again";
-    throw new IllegalStateException(message.formatted(toolName));
+    throw new ToolDefinitionsConflictException(message.formatted(toolName));
   }
 
   /**
@@ -880,8 +885,7 @@ public class McpServerToolService {
    */
   private ToolDefinitionsSnapshot buildSnapshot(ToolDefinitionsSnapshot current, String content) {
     boolean hasContent = StringUtils.isNotBlank(content);
-    List<SimpleToolDefinition> savedDefinitions = hasContent ? McpToolUtils.fromJsonStringBase64(content).tools() :
-                                                             Collections.emptyList();
+    List<SimpleToolDefinition> savedDefinitions = parseSavedDefinitions(content);
     Map<String, SimpleToolDefinition> savedByName = savedDefinitions.stream()
                                                                     .collect(Collectors.toMap(SimpleToolDefinition::getName,
                                                                                               Function.identity(),
@@ -1054,9 +1058,7 @@ public class McpServerToolService {
   private ToolDefinitionsSnapshot importToolDefinitions(List<SimpleToolDefinition> shippedDefinitions,
                                                         Set<String> leftOutToolNames,
                                                         String storedContent) {
-    boolean hasContent = StringUtils.isNotBlank(storedContent);
-    List<SimpleToolDefinition> savedDefinitions = hasContent ? McpToolUtils.fromJsonStringBase64(storedContent).tools() :
-                                                             Collections.emptyList();
+    List<SimpleToolDefinition> savedDefinitions = parseSavedDefinitions(storedContent);
     List<SimpleToolDefinition> toolDefinitionList = shippedDefinitions.stream()
                                                                       .map(shipped -> withSavedValues(shipped, savedDefinitions))
                                                                       .toList();
@@ -1073,6 +1075,15 @@ public class McpServerToolService {
     return new ToolDefinitionsSnapshot(definitions,
                                        leftOutSavedDefinitions,
                                        toToolsContent(definitions.values(), leftOutSavedDefinitions));
+  }
+
+  /**
+   * @param content the stored value, or null when none is stored
+   * @return the definitions it holds, none when it is blank
+   */
+  private static List<SimpleToolDefinition> parseSavedDefinitions(String content) {
+    ToolDefinitionMethods saved = McpToolUtils.fromJsonStringBase64(content);
+    return saved == null ? Collections.emptyList() : saved.tools();
   }
 
   private SimpleToolDefinition withSavedValues(SimpleToolDefinition shippedDefinition,
