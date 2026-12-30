@@ -299,16 +299,15 @@ public final class EditableTextUtils {
   /**
    * @param text a text with its entities
    * @return the text they stand for, or null when one isn't known, or stands
-   *         for a line break, for a space that wouldn't be shown, or for a
-   *         control character, which a browser shows as another one
+   *         for a line break or another control character, which a browser
+   *         shows as something else
    */
   private static String decode(String text) {
     Matcher entity = ENTITY.matcher(text);
     StringBuilder decoded = new StringBuilder();
     while (entity.find()) {
       String character = "&apos;".equals(entity.group()) ? "'" : HtmlUtils.htmlUnescape(entity.group());
-      if (character.equals(entity.group()) || HTML_SPACES.matcher(character).matches()
-          || character.chars().anyMatch(Character::isISOControl)) {
+      if (character.equals(entity.group()) || character.chars().anyMatch(Character::isISOControl)) {
         return null;
       }
       entity.appendReplacement(decoded, Matcher.quoteReplacement(character));

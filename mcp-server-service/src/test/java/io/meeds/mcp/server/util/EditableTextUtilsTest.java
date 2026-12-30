@@ -57,12 +57,15 @@ class EditableTextUtilsTest {
   void entitiesAreReadOnce() {
     assertEquals("R&D < 5 > \"it's\" é &lt;", toPlainText(HTML_FORMAT, "<p>R&amp;D &lt; 5 &gt; &quot;it&apos;s&quot; &eacute; &amp;lt;</p>"));
     assertEquals("AT&T & co", toPlainText(HTML_FORMAT, "AT&T & co"));
+    assertEquals("a b", toPlainText(HTML_FORMAT, "<p>a&#32;b</p>"));
   }
 
   @ParameterizedTest
   @ValueSource(strings = { "<p>a <b>b</b></p>", "<p>a <a href=\"https://x.y\">b</a></p>", "<p style=\"color:red\">a</p>",
       "<ul><li>a</li></ul>", "<h1>a</h1>", "a < b", "<p>a</p></p>", "<!-- a -->b", "<p>a&#10;b</p>", "<p>&unknown;</p>",
-      "<p>a&copy b</p>", "<p>a &#150; b</p>", "<p>a&#1;b</p>", "<img src=\"x\">" })
+      "<p>a&copy b</p>", "<p>a &#150; b</p>", "<p>a&#1;b</p>", "<p>a&#9;b</p>", "<img src=\"x\">",
+      // spaces that would be lost on the way back
+      "<p>a&#32;&#32;b</p>", "<p>&#32;a</p>", "<p>a</p><p>&emsp;</p><p>b</p>" })
   void aTextThatWouldLoseSomethingIsNotEdited(String html) {
     assertNull(toPlainText(HTML_FORMAT, html));
   }
