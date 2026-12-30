@@ -93,6 +93,7 @@ import io.meeds.mcp.server.model.McpToolGrant;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
+import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
@@ -174,6 +175,8 @@ class McpToolItemsCallTest {
     lenient().when(spaceScopeResolvers.orderedStream()).thenAnswer(invocation -> Stream.empty());
     lenient().when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(precheck));
     lenient().when(precheck.supports(TOOL_NAME)).thenReturn(true);
+    // the server gives the caller too, which the default leaves out
+    lenient().doCallRealMethod().when(precheck).check(any(), any(), any(), any());
     toolCallback = new McpToolCallbackProviderService(applicationContext,
                                                       mcpServerToolService,
                                                       mcpToolApprovalService,
@@ -321,6 +324,26 @@ class McpToolItemsCallTest {
 
     request.addHeader(TOOL_CONTEXT_ACCEPTED_ITEMS_PARAM, "3");
     assertWritten("[3]");
+  }
+
+  /**
+   * An approval on the platform is a yes for the whole call, which can't say
+   * the accepted items: an outside app's call is refused before its user is
+   * asked. Mutants: the user asked, then the call refused; the call run whole.
+   */
+  @Test
+  void anOutsideAppsCallIsRefusedBeforeItsUserIsAsked() {
+    authenticate("outside-app");
+    request.removeHeader(TOOL_CONTEXT_CONVERSATION_ID_PARAM);
+    when(mcpServerToolService.isApprovalOutsideChatTool(TOOL_METHOD)).thenReturn(true);
+    lenient().when(mcpToolApprovalService.isOutsideChatApprovalAvailable()).thenReturn(true);
+    lenient().when(mcpToolApprovalService.recordOutsideChatApproval(any(), any(), any(), any(), any())).thenReturn(true);
+    lenient().when(mcpToolApprovalService.awaitOutsideChatApproval(any(), any(), any())).thenReturn(true);
+
+    assertThrows(ToolRefusalException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    verifyNotRun();
+    verify(mcpToolApprovalService, never()).recordOutsideChatApproval(any(), any(), any(), any(), any());
   }
 
   /**
