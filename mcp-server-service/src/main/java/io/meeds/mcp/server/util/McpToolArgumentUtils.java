@@ -18,17 +18,23 @@
  */
 package io.meeds.mcp.server.util;
 
+import static io.meeds.mcp.server.util.McpToolUtils.toCamelCase;
+import static io.meeds.mcp.server.util.McpToolUtils.toSnakeCase;
+
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpRequestHandler;
@@ -38,8 +44,15 @@ import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
 
 /**
- * Removes, from a {@code tools/call} request, every argument a model sent as
- * {@code null} although the tool's input schema declares it optional.
+ * Gives, in a {@code tools/call} request, every argument under the name the
+ * tool's input schema declares, then removes every argument a model sent as
+ * {@code null} although the schema declares it optional.
+ * <p>
+ * An argument spelled as the camel case or the snake case of a declared name
+ * is renamed to that name first, so the validation below and the tool read it
+ * as declared. A call that gives one argument twice, under two of its
+ * spellings, is left as it is, nothing renamed, removed or turned, for the
+ * server to refuse it.
  * <p>
  * The MCP SDK validates the arguments against the tool's input schema
  * ({@code io.modelcontextprotocol.util.ToolInputValidator}, called by
@@ -55,7 +68,7 @@ import reactor.core.publisher.Mono;
  * Only the top-level arguments are considered, and only those the schema
  * declares in {@code properties} without listing them in {@code required}: a
  * {@code null} for a required argument is left in place, so the validation
- * still refuses it, and an argument the schema does not declare is left
+ * still refuses it, and an argument that matches no declared name is left
  * untouched, whatever its value.
  * <p>
  * The same wrapping also turns into a number an argument a model sent as a
@@ -124,9 +137,13 @@ public final class McpToolArgumentUtils {
 
   /**
    * Wraps the SDK's {@code tools/call} request handler so that the parameters
-   * it receives no longer carry a {@code null} for an optional argument, nor
-   * a string of digits for a numeric one. The tool is resolved only when the
-   * arguments hold a {@code null} or a string of digits, so the common call
+   * it receives give every argument under the name the tool declares
+   * ({@link #renameToDeclaredNames}), and no longer carry a {@code null} for
+   * an optional argument, nor a string of digits for a numeric one: the SDK's
+   * input validation, and then the tool, read the call under the declared
+   * names. A call that gives one argument twice, or a name the tool doesn't
+   * declare, reaches them as sent, for the server to refuse. The tool is resolved for every call that carries an argument, as
+   * any of them may be spelled otherwise than declared; a call without one
    * goes straight to the delegate.
    *
    * @param <T>          the result type of the wrapped handler
@@ -145,7 +162,7 @@ public final class McpToolArgumentUtils {
     return (exchange, params) -> {
       String toolName = getToolName(params);
       Map<String, Object> arguments = getArguments(params);
-      if (toolName == null || !hasNullArgument(arguments) && !hasWholeNumberString(arguments)) {
+      if (toolName == null || arguments == null || arguments.isEmpty()) {
         return delegate.handle(exchange, params);
       }
       return toolResolver.apply(toolName)
@@ -156,9 +173,11 @@ public final class McpToolArgumentUtils {
   }
 
   /**
-   * Removes the {@code null} optional arguments from raw {@code tools/call}
-   * parameters, then turns into numbers the strings of digits sent for numeric
-   * arguments. The streamable transport of mcp-core 2.0.0 hands the request
+   * Gives the arguments of raw {@code tools/call} parameters under the names
+   * the tool declares, then removes the {@code null} optional ones, then turns
+   * into numbers the strings of digits sent for numeric ones. A call that gives
+   * one argument twice is left as it is, nothing renamed, removed or turned,
+   * for the server to refuse it. The streamable transport of mcp-core 2.0.0 hands the request
    * handler a {@link Map} deserialized from the JSON-RPC request; the typed
    * {@link CallToolRequest} branch is defensive, for a caller that builds the
    * request itself, and is not reached through that transport today. Any
@@ -170,8 +189,103 @@ public final class McpToolArgumentUtils {
    */
   public static Object normalizeParameters(Map<String, Object> inputSchema, Object params) {
     return rewriteArguments(params,
-                            arguments -> coerceWholeNumberArguments(inputSchema,
-                                                                    removeNullOptionalArguments(inputSchema, arguments)));
+                            arguments -> givesAnArgumentTwice(inputSchema, arguments) ? arguments :
+                                                                                     coerceWholeNumberArguments(inputSchema,
+                                                                                                                removeNullOptionalArguments(inputSchema,
+                                                                                                                                            renameToDeclaredNames(inputSchema,
+                                                                                                                                                                  arguments))));
+  }
+
+  /**
+   * Gives tool arguments under the names the input schema declares in
+   * {@code properties}: an argument spelled as a declared name {@code d}, as
+   * {@code toCamelCase(d)} or as {@code toSnakeCase(d)} takes the name
+   * {@code d} ({@link #matchingDeclaredNames}), and an argument matching none
+   * is left as it is, for the server to refuse.
+   *
+   * @param inputSchema the tool's input schema, may be {@code null}
+   * @param arguments   the tool arguments, may be {@code null}
+   * @return a copy under the declared names, in the same order, or the same
+   *         instance when every argument already has its declared name, when
+   *         the schema has no {@code properties} object, or when the call gives
+   *         one argument twice ({@link #givesAnArgumentTwice}), which the
+   *         server then refuses
+   */
+  public static Map<String, Object> renameToDeclaredNames(Map<String, Object> inputSchema, Map<String, Object> arguments) {
+    Set<String> declaredNames = declaredNames(inputSchema);
+    if (declaredNames == null || arguments == null || arguments.isEmpty() || givesAnArgumentTwice(inputSchema, arguments)) {
+      return arguments;
+    }
+    Map<String, Object> renamedArguments = new LinkedHashMap<>();
+    List<String> renamedNames = new ArrayList<>();
+    arguments.forEach((name, value) -> {
+      List<String> matches = matchingDeclaredNames(name, declaredNames);
+      String declaredName = matches.isEmpty() ? name : matches.get(0);
+      if (!declaredName.equals(name)) {
+        renamedNames.add(name);
+      }
+      renamedArguments.put(declaredName, value);
+    });
+    if (renamedNames.isEmpty()) {
+      return arguments;
+    }
+    if (log.isDebugEnabled()) {
+      log.debug("Gave the tool arguments {} under their declared names", renamedNames);
+    }
+    return renamedArguments;
+  }
+
+  /**
+   * @param inputSchema the tool's input schema, may be {@code null}
+   * @param arguments   the tool arguments, may be {@code null}
+   * @return whether two arguments give one declared name, or one argument
+   *         matches two declared names: two declared names whose camel cases
+   *         are equal count as one, as the tool method receives them under
+   *         one name
+   */
+  public static boolean givesAnArgumentTwice(Map<String, Object> inputSchema, Map<String, Object> arguments) {
+    Set<String> declaredNames = declaredNames(inputSchema);
+    if (declaredNames == null || arguments == null) {
+      return false;
+    }
+    Set<String> boundNames = new HashSet<>();
+    for (String name : arguments.keySet()) {
+      List<String> matches = matchingDeclaredNames(name, declaredNames);
+      if (matches.size() > 1 || matches.size() == 1 && !boundNames.add(toCamelCase(matches.get(0)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * @param name          an argument name of a call
+   * @param declaredNames the argument names a tool declares
+   * @return the declared names the argument gives: the name itself when it is
+   *         declared, else every declared name {@code d} whose
+   *         {@code toCamelCase(d)} or {@code toSnakeCase(d)} it is, sorted; no
+   *         wider spelling matches
+   */
+  public static List<String> matchingDeclaredNames(String name, Collection<String> declaredNames) {
+    if (declaredNames.contains(name)) {
+      return List.of(name);
+    }
+    return declaredNames.stream()
+                        .filter(declaredName -> name.equals(toCamelCase(declaredName)) || name.equals(toSnakeCase(declaredName)))
+                        .sorted()
+                        .toList();
+  }
+
+  /**
+   * @param inputSchema the tool's input schema, may be {@code null}
+   * @return the names it declares in {@code properties}, or {@code null} when
+   *         it has no {@code properties} object
+   */
+  private static Set<String> declaredNames(Map<String, Object> inputSchema) {
+    if (inputSchema == null || !(inputSchema.get(PROPERTIES_PARAM) instanceof Map<?, ?> declaredProperties)) {
+      return null; // NOSONAR
+    }
+    return declaredProperties.keySet().stream().map(String::valueOf).collect(Collectors.toSet());
   }
 
   /**
