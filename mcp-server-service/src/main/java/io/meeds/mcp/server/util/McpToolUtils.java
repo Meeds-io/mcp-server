@@ -363,6 +363,12 @@ public class McpToolUtils {
   public static final String        AI_AGENT_TOOL_CHOICE_MISSING_PARAM            = "choiceMissing";
 
   /**
+   * Parameter of a card whose text was edited, and of its end: how many times
+   * the text changed. Absent on a card never edited, which reads as 0.
+   */
+  public static final String        AI_AGENT_TOOL_REVISION_PARAM                  = "revision";
+
+  /**
    * What {@link #inlineMarkdownToHtml(String)} keeps as typed: a backslash, an
    * underscore, and the stars between two letters or figures (« 10*20*30 »). An
    * HTML tag is matched first, so that nothing changes in it.

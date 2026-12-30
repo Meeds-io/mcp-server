@@ -21,6 +21,8 @@ package io.meeds.mcp.server.model;
 import java.util.Map;
 
 import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.ToString;
 
 /**
  * A pending approval card: the call it was shown for, as the server resolved
@@ -80,10 +82,53 @@ public class UserToolApprovalRequest {
   private volatile Map<String, String> publishedParameters;
 
   /**
+   * How the card ended, decided once under the card's lock, or null while it
+   * waits: from then on no answer, edit, keep or stop changes it (EXO-98632).
+   */
+  private Ending                 ending;
+
+  /** The call as the card shows it now, the edited one when it was edited. */
+  private String                 toolInput;
+
+  /**
+   * How many times the card's text was changed, going back to the first text
+   * included: it only goes up, so that an answer names the text it was given
+   * for (EXO-98632).
+   */
+  private int                    revision;
+
+  /** The latest revision whose card was sent again after an answer to an older one. */
+  private int                    toldRevision  = -1;
+
+  /**
+   * Taken around each publication of the card, so that its pages receive its
+   * edits in order, and its end last. Never taken with the card's own lock
+   * held: the timeout checker needs that one for every card.
+   */
+  @EqualsAndHashCode.Exclude
+  @ToString.Exclude
+  private final Object           publicationLock = new Object();
+
+  /** How a card ends. */
+  public enum Ending {
+    ANSWERED,
+    STOPPED,
+    KEPT,
+    TIMED_OUT
+  }
+
+  /**
    * @param username the user the card is shown to
    */
   public UserToolApprovalRequest(String username) {
     this.username = username;
+  }
+
+  /**
+   * @return whether the card's end was decided
+   */
+  public boolean isEnded() {
+    return ending != null;
   }
 
   /**

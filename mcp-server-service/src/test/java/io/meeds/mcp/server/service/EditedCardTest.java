@@ -1,0 +1,405 @@
+/**
+ * This file is part of the Meeds project (https://meeds.io/).
+ *
+ * Copyright (C) 2026 Meeds Association contact@meeds.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+ */
+package io.meeds.mcp.server.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalInt;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+import org.cometd.bayeux.server.ServerChannel;
+import org.cometd.bayeux.server.ServerMessage;
+import org.cometd.bayeux.server.ServerSession;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mortbay.cometd.continuation.EXoContinuationBayeux;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import org.exoplatform.services.listener.ListenerService;
+import org.exoplatform.ws.frameworks.cometd.ContinuationService;
+
+import io.meeds.mcp.server.model.UserToolApprovalAnswer;
+import io.meeds.mcp.server.model.UserToolApprovalRequest;
+import io.meeds.mcp.server.model.UserToolApprovalRequest.Ending;
+import io.meeds.mcp.server.model.UserToolKeptException;
+import io.meeds.mcp.server.model.UserToolStoppedException;
+import io.meeds.mcp.server.model.UserToolTimeoutException;
+import io.meeds.social.util.JsonUtils;
+
+/**
+ * The text of a waiting card is edited (EXO-98632): one end, one text, and its
+ * pages receive its edits in order, its end last.
+ */
+@ExtendWith(MockitoExtension.class)
+@Timeout(value = 120, unit = TimeUnit.SECONDS)
+class EditedCardTest {
+
+  private static final String       USERNAME     = "john";
+
+  private static final String       CLIENT       = "ws-client-id";
+
+  private static final String       ID           = "card-1";
+
+  private static final String       CONVERSATION = "conv-1";
+
+  private static final String       TURN         = "turn-1";
+
+  private static final String       FIRST        = "{\"text\":\"first\"}";
+
+  private static final String       SECOND       = "{\"text\":\"second\"}";
+
+  private static final String       THIRD        = "{\"text\":\"third\"}";
+
+  @Mock
+  private ContinuationService       continuationService;
+
+  @Mock
+  private EXoContinuationBayeux     continuationBayeux;
+
+  @Mock
+  private ListenerService           listenerService;
+
+  @Mock
+  private McpToolGrantService       grantService;
+
+  private final List<Map<?, ?>>     sent         = new CopyOnWriteArrayList<>();
+
+  private final ExecutorService     threads      = Executors.newCachedThreadPool();
+
+  private McpToolApprovalService    service;
+
+  @BeforeEach
+  void setUp() {
+    start(300000L);
+    lenient().when(continuationBayeux.isSubscribed(USERNAME, CLIENT)).thenReturn(true);
+    lenient().doAnswer(invocation -> {
+      sent.add(JsonUtils.fromJsonString(invocation.getArgument(2), Map.class));
+      return null;
+    }).when(continuationService).sendMessage(anyString(), anyString(), anyString());
+  }
+
+  @AfterEach
+  void tearDown() {
+    service.shutdown();
+    threads.shutdownNow();
+  }
+
+  @Test
+  void theYesToTheShownTextApprovesIt() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    assertEquals(OptionalInt.of(1), service.editCard(ID, USERNAME, 0, SECOND));
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1", "APPROVAL_ANSWER/1"), steps(ID));
+    assertEquals(SECOND, last().get("toolInput"));
+    assertEquals("true", last().get("approved"));
+  }
+
+  @Test
+  void anEditedCardOffersNoStandingApproval() {
+    card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    assertEquals("false", last().get("grantable"));
+    page("answer:card-1:false");
+  }
+
+  /** Every answer a page may still repeat once the first text came back. */
+  @ParameterizedTest
+  @ValueSource(strings = { "true", "always:TOOL:30:ANY", "items:1", "keep", "edited:0", "edited:1", "keep:1", "edited:x", "edited",
+      "edited:2:1", "edited:99999999999" })
+  void anAnswerToAnOlderTextDoesNothingAndTheCardIsSentAgainOnce(String answer) throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    service.editCard(ID, USERNAME, 1, FIRST);
+    sent.clear();
+    for (int i = 0; i < 5; i++) {
+      page("answer:card-1:" + answer);
+    }
+    assertFalse(call.isDone());
+    verify(grantService, never()).createGrant(any(), any(), any());
+    assertEquals(List.of("APPROVAL_REQUEST/2"), steps(ID));
+    assertEquals("true", last().get("resent"));
+    assertEquals(FIRST, last().get("toolInput"));
+    page("answer:card-1:edited:2");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void aNoNeedsNoRevision() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    page("answer:card-1:false");
+    assertFalse(call.get(10, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void keepingAnEditedCardKeepsItsText() {
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    page("answer:card-1:keep:1");
+    assertInstanceOf(UserToolKeptException.class, failure(call));
+    assertEquals(List.of("APPROVAL_KEPT", SECOND, "1"), List.of(last().get("type"), last().get("toolInput"), last().get("revision")));
+  }
+
+  @Test
+  void onlyItsUserEditsACardAndOnTheRevisionItShows() {
+    card(ID);
+    assertEquals(OptionalInt.empty(), service.editCard(ID, "mary", 0, SECOND));
+    assertEquals(OptionalInt.empty(), service.editCard(ID, null, 0, SECOND));
+    assertEquals(OptionalInt.empty(), service.editCard("other", USERNAME, 0, SECOND));
+    assertEquals(OptionalInt.empty(), service.editCard(null, USERNAME, 0, SECOND));
+    assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 1, SECOND));
+    assertEquals(OptionalInt.of(1), service.editCard(ID, USERNAME, 0, SECOND));
+    assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 0, THIRD));
+    assertEquals(SECOND, last().get("toolInput"));
+    page("answer:card-1:false");
+  }
+
+  @Test
+  void aPageOpenedLaterReceivesTheEditedText() {
+    card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    sent.clear();
+    assertEquals(1, service.resendWaitingCards(USERNAME, CONVERSATION));
+    assertEquals(List.of(SECOND, "1", "true"), List.of(last().get("toolInput"), last().get("revision"), last().get("resent")));
+    page("answer:card-1:false");
+  }
+
+  /** What comes between the end of the wait and the card's removal changes nothing. */
+  @Test
+  void nothingChangesACardThatEnded() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    UserToolApprovalRequest request = requests().get(ID);
+    synchronized (request) {
+      request.setEnding(Ending.TIMED_OUT);
+    }
+    sent.clear();
+    page("answer:card-1:true");
+    page("answer:card-1:keep");
+    page("answer:card-1:always:TOOL:30:ANY");
+    assertFalse(service.keepOnTimeout(ID, USERNAME));
+    assertEquals(0, service.stopCards(USERNAME, CONVERSATION, TURN));
+    assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 0, SECOND));
+    assertEquals(0, service.resendWaitingCards(USERNAME, CONVERSATION));
+    assertTrue(sent.isEmpty());
+    assertFalse(call.isDone());
+    assertFalse(request.isStopped());
+    // the stop is remembered all the same: an approved call doesn't start
+    assertThrows(UserToolStoppedException.class, () -> service.checkNotStopped(USERNAME, CONVERSATION, TURN));
+  }
+
+  @Test
+  void anAlwaysBeingSavedTakesNoEdit() throws Exception {
+    CompletableFuture<Boolean> call = card(ID);
+    Map<String, UserToolApprovalAnswer> answers = answers();
+    synchronized (requests().get(ID)) {
+      answers.get(ID).setClaimed(true);
+    }
+    assertEquals(OptionalInt.empty(), service.editCard(ID, USERNAME, 0, SECOND));
+    synchronized (requests().get(ID)) {
+      answers.get(ID).setApproved(true);
+      answers.get(ID).setAnswered(true);
+      requests().get(ID).notifyAll();
+    }
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertEquals(FIRST, last().get("toolInput"));
+  }
+
+  /**
+   * An edit is being published when the time runs out: the end waits for it,
+   * and another card's time still runs out meanwhile.
+   */
+  @Test
+  void theEndComesAfterAnEditBeingPublishedAndHoldsNoOtherCard() throws Exception {
+    start(700L);
+    CountDownLatch publishing = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      Map<?, ?> message = JsonUtils.fromJsonString(invocation.getArgument(2), Map.class);
+      if ("1".equals(message.get("revision")) && "APPROVAL_REQUEST".equals(message.get("type"))) {
+        publishing.countDown();
+        release.await(60, TimeUnit.SECONDS);
+      }
+      sent.add(message);
+      return null;
+    }).when(continuationService).sendMessage(anyString(), anyString(), anyString());
+    CompletableFuture<Boolean> edited = card(ID);
+    CompletableFuture<Boolean> other = card("card-2");
+    threads.submit(() -> service.editCard(ID, USERNAME, 0, SECOND));
+    assertTrue(publishing.await(10, TimeUnit.SECONDS));
+    assertInstanceOf(UserToolTimeoutException.class, failure(other));
+    Thread.sleep(300);
+    assertFalse(edited.isDone());
+    assertEquals(List.of("APPROVAL_REQUEST/null"), steps(ID));
+    release.countDown();
+    assertInstanceOf(UserToolTimeoutException.class, failure(edited));
+    assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1", "APPROVAL_TIMEOUT/1"), steps(ID));
+    assertEquals(SECOND, last().get("toolInput"));
+  }
+
+  /** Edits, a yes and a stop race the end of the time, many times. */
+  @Test
+  void aCardHasOneEndAndOneTextWhateverRacesIt() throws Exception {
+    start(40L);
+    for (int round = 0; round < 150; round++) {
+      String id = "race-" + round;
+      String turn = "turn-" + round;
+      sent.clear();
+      CompletableFuture<Boolean> call = card(id, turn);
+      List<CompletableFuture<Void>> racers = List.of(race(() -> service.editCard(id, USERNAME, 0, SECOND)),
+                                                     race(() -> service.editCard(id, USERNAME, 1, THIRD)),
+                                                     race(() -> page("answer:" + id + ":edited:1")),
+                                                     race(() -> service.stopCards(USERNAME, CONVERSATION, turn)));
+      Throwable failure = null;
+      try {
+        assertTrue(call.get(20, TimeUnit.SECONDS));
+      } catch (ExecutionException e) {
+        failure = e.getCause();
+      }
+      for (CompletableFuture<Void> racer : racers) {
+        racer.get(20, TimeUnit.SECONDS);
+      }
+      List<Map<?, ?>> events = sent.stream().filter(m -> id.equals(m.get("id")) && !"APPROVAL_NOT_WAITING".equals(m.get("type"))).toList();
+      List<Map<?, ?>> cards = events.stream().filter(m -> "APPROVAL_REQUEST".equals(m.get("type")) && m.get("resent") == null).toList();
+      Map<?, ?> end = events.getLast();
+      assertEquals(1, events.stream().filter(m -> !"APPROVAL_REQUEST".equals(m.get("type"))).count(), events.toString());
+      assertEquals(failure == null ? "APPROVAL_ANSWER" :
+                                   failure instanceof UserToolStoppedException ? "APPROVAL_STOPPED" : "APPROVAL_TIMEOUT",
+                   end.get("type"));
+      for (int i = 0; i < cards.size(); i++) {
+        assertEquals(i == 0 ? null : String.valueOf(i), cards.get(i).get("revision"));
+      }
+      assertEquals(cards.getLast().get("toolInput"), end.get("toolInput"));
+      assertEquals(cards.getLast().get("revision"), end.get("revision"));
+      if (failure == null) {
+        assertEquals("1", end.get("revision"), "a yes to the second text approved another one");
+      }
+    }
+  }
+
+  private void start(long timeout) {
+    if (service != null) {
+      service.shutdown();
+    }
+    service = new McpToolApprovalService();
+    ReflectionTestUtils.setField(service, "continuationService", continuationService);
+    ReflectionTestUtils.setField(service, "continuationBayeux", continuationBayeux);
+    ReflectionTestUtils.setField(service, "listenerService", listenerService);
+    ReflectionTestUtils.setField(service, "grantService", grantService);
+    ReflectionTestUtils.setField(service, "timeout", timeout);
+    ReflectionTestUtils.setField(service, "timeoutCheckInterval", Math.min(timeout / 4, 5000L));
+    service.init();
+  }
+
+  private CompletableFuture<Boolean> card(String id) {
+    return card(id, TURN);
+  }
+
+  private CompletableFuture<Boolean> card(String id, String turn) {
+    CompletableFuture<Boolean> call =
+                                    CompletableFuture.supplyAsync(() -> service.requestApproval(id,
+                                                                                                CONVERSATION,
+                                                                                                turn,
+                                                                                                "tool",
+                                                                                                FIRST,
+                                                                                                USERNAME,
+                                                                                                null,
+                                                                                                false,
+                                                                                                null),
+                                                                  threads);
+    long limit = System.currentTimeMillis() + 10000;
+    while (sent.stream().noneMatch(m -> id.equals(m.get("id")))) {
+      assertTrue(System.currentTimeMillis() < limit, "the card was never sent");
+      Thread.onSpinWait();
+    }
+    return call;
+  }
+
+  private CompletableFuture<Void> race(Runnable action) {
+    long delay = ThreadLocalRandom.current().nextLong(0, 60);
+    return CompletableFuture.runAsync(action, CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS, threads));
+  }
+
+  private void page(String answer) {
+    ServerSession session = mock(ServerSession.class);
+    lenient().when(session.getId()).thenReturn(CLIENT);
+    ServerChannel channel = mock(ServerChannel.class);
+    when(channel.getId()).thenReturn(McpToolApprovalService.COMETD_CHANNEL);
+    ServerMessage.Mutable message = mock(ServerMessage.Mutable.class);
+    when(message.getData()).thenReturn(answer);
+    try {
+      assertTrue(service.new WebSocketServerListener().onMessage(session, channel, message));
+    } catch (IllegalStateException e) {
+      // the card was removed between the listener's look and its own
+      assertNull(requests().get(answer.split(":")[1]));
+    }
+  }
+
+  private static Throwable failure(CompletableFuture<Boolean> call) {
+    return assertThrows(ExecutionException.class, () -> call.get(20, TimeUnit.SECONDS)).getCause();
+  }
+
+  private List<String> steps(String id) {
+    return sent.stream().filter(m -> id.equals(m.get("id"))).map(m -> m.get("type") + "/" + m.get("revision")).toList();
+  }
+
+  private Map<?, ?> last() {
+    return sent.getLast();
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, UserToolApprovalRequest> requests() {
+    return (Map<String, UserToolApprovalRequest>) ReflectionTestUtils.getField(service, "userRequests");
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, UserToolApprovalAnswer> answers() {
+    return (Map<String, UserToolApprovalAnswer>) ReflectionTestUtils.getField(service, "userAnswers");
+  }
+
+}

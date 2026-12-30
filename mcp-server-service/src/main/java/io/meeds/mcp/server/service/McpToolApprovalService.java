@@ -48,6 +48,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSAL_ID_PA
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_REVISION_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
@@ -62,6 +63,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -99,6 +101,7 @@ import io.meeds.mcp.server.model.StoppedAnswer;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
+import io.meeds.mcp.server.model.UserToolApprovalRequest.Ending;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
@@ -124,6 +127,9 @@ import lombok.extern.slf4j.Slf4j;
  * {@code answer:<id>:items:<1,3>}, followed by
  * {@code :always:<AGENT|TOOL>:<days>:<CONSTRAINED|ANY>} for "Always allow". A
  * yes that doesn't, as a page opened before an upgrade sends, approves nothing.
+ * On a card whose text was edited (EXO-98632), a yes and a keep name the
+ * revision they are for, {@code answer:<id>:edited:<revision>} and
+ * {@code answer:<id>:keep:<revision>}: for any other text they do nothing.
  * Only the client subscribed as the requesting user may answer, the first
  * answer wins, and an "Always allow" answer creates its standing approval
  * once, from the pending call the server recorded.
@@ -158,6 +164,8 @@ public class McpToolApprovalService {
   private static final String                  KEEP_ANSWER    = "keep";
 
   private static final String                  ITEMS_ANSWER   = "items";
+
+  private static final String                  EDITED_ANSWER  = "edited";
 
   /**
    * The answer the model reads when a yes doesn't say which items it accepts,
@@ -421,6 +429,7 @@ public class McpToolApprovalService {
                                                McpToolGrantConstraint offeredConstraint,
                                                int itemCount) {
     UserToolApprovalRequest approvalRequest = new UserToolApprovalRequest(username);
+    approvalRequest.setToolInput(toolInput);
     approvalRequest.setItemCount(itemCount);
     approvalRequest.setGrantRequest(grantRequest);
     approvalRequest.setGrantable(grantable && grantRequest != null);
@@ -442,35 +451,140 @@ public class McpToolApprovalService {
                && (approvalAnswer.isClaimed() || !approvalRequest.isTimedOut(timeout))) {
           approvalRequest.wait();
         }
+        // in the same lock as the last look at the card
+        endCard(approvalRequest, approvalAnswer);
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     } finally {
+      // still ends a card whose wait was cut short, before it is forgotten
+      endCard(approvalRequest, approvalAnswer);
       userRequests.remove(id);
       userAnswers.remove(id);
     }
-    if (isStoppedUnanswered(approvalRequest, approvalAnswer)) {
-      // before the keep of a user who is away: a stopped answer keeps nothing
-      sendApprovalEnd(UserToolRequestType.APPROVAL_STOPPED, id, conversationId, turnId, toolName, toolInput, username, grantRequest);
-      throw new UserToolStoppedException(STOPPED_RESULT);
-    } else if (approvalAnswer.isAnswered() && approvalAnswer.isKept()) {
-      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, null, toolName, toolInput, username, grantRequest);
-      throw new UserToolKeptException(KEPT_RESULT);
-    } else if (approvalAnswer.isAnswered()) {
-      sendApprovalAnswer(id, conversationId, toolName, toolInput, username, approvalAnswer, grantRequest);
+    return publishEnd(id, conversationId, turnId, toolName, username, approvalRequest, approvalAnswer);
+  }
+
+  /**
+   * Decides how a card ends, once: what comes later changes nothing.
+   *
+   * @param approvalRequest the card
+   * @param approvalAnswer its answer
+   */
+  private static void endCard(UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
+    synchronized (approvalRequest) {
+      if (approvalRequest.isEnded()) {
+        return;
+      } else if (approvalAnswer.isAnswered()) {
+        approvalRequest.setEnding(approvalAnswer.isKept() ? Ending.KEPT : Ending.ANSWERED);
+      } else if (approvalRequest.isStopped()) {
+        // before the keep of a user who is away: a stopped answer keeps nothing
+        approvalRequest.setEnding(Ending.STOPPED);
+      } else {
+        // its user is away: the card waits in the user's alerts, as kept
+        // (EXO-97384)
+        approvalRequest.setEnding(approvalRequest.isKeepOnTimeout() ? Ending.KEPT : Ending.TIMED_OUT);
+      }
+    }
+  }
+
+  /**
+   * Publishes the end of a card, after every edit of it, and gives its answer.
+   *
+   * @param id              the call identifier
+   * @param conversationId  the chat conversation showing the card
+   * @param turnId          the chat turn that started the call, may be null
+   * @param toolName        the tool name shown on the card
+   * @param username        the user asked
+   * @param approvalRequest the card, ended
+   * @param approvalAnswer  its answer
+   * @return the answer, approved or denied
+   */
+  private UserToolApprovalAnswer publishEnd(String id,
+                                            String conversationId,
+                                            String turnId,
+                                            String toolName,
+                                            String username,
+                                            UserToolApprovalRequest approvalRequest,
+                                            UserToolApprovalAnswer approvalAnswer) {
+    Ending ending = approvalRequest.getEnding();
+    synchronized (approvalRequest.getPublicationLock()) {
+      switch (ending) {
+      case ANSWERED -> sendApprovalAnswer(id, conversationId, toolName, username, approvalAnswer, approvalRequest);
+      case STOPPED -> sendApprovalEnd(UserToolRequestType.APPROVAL_STOPPED, id, conversationId, turnId, toolName, username, approvalRequest);
+      case KEPT -> sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, null, toolName, username, approvalRequest);
+      case TIMED_OUT -> sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, null, toolName, username, approvalRequest);
+      }
+    }
+    switch (ending) {
+    case STOPPED -> throw new UserToolStoppedException(STOPPED_RESULT);
+    case KEPT -> throw new UserToolKeptException(KEPT_RESULT);
+    case TIMED_OUT -> throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
+    case ANSWERED -> {
       if (approvalAnswer.isChoiceMissing()) {
         throw new UserToolRefusedException(CHOICE_MISSING_RESULT);
       }
-      return approvalAnswer;
-    } else if (approvalRequest.isKeepOnTimeout()) {
-      // its user is away: the card waits in the user's alerts, as kept
-      // (EXO-97384)
-      sendApprovalEnd(UserToolRequestType.APPROVAL_KEPT, id, conversationId, null, toolName, toolInput, username, grantRequest);
-      throw new UserToolKeptException(KEPT_RESULT);
-    } else { // Timed out
-      sendApprovalEnd(UserToolRequestType.APPROVAL_TIMEOUT, id, conversationId, null, toolName, toolInput, username, grantRequest);
-      throw new UserToolTimeoutException("Tool execution timeout. As LLM, please answer the user as follows: I couldn’t proceed as no confirmation was received within some minutes.");
     }
+    }
+    return approvalAnswer;
+  }
+
+  /**
+   * Changes the call a waiting card shows, and publishes the card again with
+   * its new revision (EXO-98632). An answer given for an earlier revision
+   * approves nothing any more. The text is stored under the card's lock and
+   * published outside it, under the card's publication lock, which its end
+   * takes too: a page never receives an edit after the end.
+   *
+   * @param id        the call identifier
+   * @param username  the user who edits, the one the card is shown to
+   * @param revision  the revision the edit was made on
+   * @param toolInput the whole call with its new text, already checked
+   * @return the card's revision after the edit, or empty when nothing was
+   *         changed: the card doesn't wait for this user, or shows another
+   *         revision
+   */
+  OptionalInt editCard(String id, String username, int revision, String toolInput) {
+    UserToolApprovalRequest approvalRequest = id == null ? null : userRequests.get(id);
+    UserToolApprovalAnswer approvalAnswer = id == null ? null : userAnswers.get(id);
+    if (approvalRequest == null || approvalAnswer == null || username == null
+        || !username.equals(approvalRequest.getUsername())) {
+      return OptionalInt.empty();
+    }
+    synchronized (approvalRequest.getPublicationLock()) {
+      Map<String, String> parameters;
+      int edited;
+      synchronized (approvalRequest) {
+        if (!isWaiting(approvalRequest, approvalAnswer) || approvalRequest.getRevision() != revision
+            || approvalRequest.getPublishedParameters() == null) {
+          return OptionalInt.empty();
+        }
+        edited = revision + 1;
+        parameters = new HashMap<>(approvalRequest.getPublishedParameters());
+        parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
+        parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(edited));
+        // a standing approval is given for a call as the assistant makes it
+        parameters.put(AI_AGENT_TOOL_GRANTABLE_PARAM, "false");
+        approvalRequest.setToolInput(toolInput);
+        approvalRequest.setRevision(edited);
+        approvalRequest.setPublishedParameters(new HashMap<>(parameters));
+      }
+      continuationService.sendMessage(username, COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
+      listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+      return OptionalInt.of(edited);
+    }
+  }
+
+  /**
+   * To be called with the card's lock held.
+   *
+   * @param approvalRequest the card
+   * @param approvalAnswer its answer
+   * @return whether the card still waits for its answer
+   */
+  private static boolean isWaiting(UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
+    return !approvalRequest.isEnded() && !approvalRequest.isStopped() && !approvalAnswer.isAnswered()
+           && !approvalAnswer.isClaimed();
   }
 
   /**
@@ -613,7 +727,7 @@ public class McpToolApprovalService {
       UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
       if (approvalAnswer != null && answer.equals(approvalRequest.getAnswer())) {
         synchronized (approvalRequest) {
-          if (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed() && !approvalRequest.isStopped()) {
+          if (isWaiting(approvalRequest, approvalAnswer)) {
             approvalRequest.setStopped(true);
             approvalRequest.notifyAll();
             ended++;
@@ -693,18 +807,6 @@ public class McpToolApprovalService {
   }
 
   /**
-   * @param approvalRequest the card
-   * @param approvalAnswer  its answer
-   * @return true when the card ended because its answer was stopped, not by an
-   *         answer of the user
-   */
-  private static boolean isStoppedUnanswered(UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
-    synchronized (approvalRequest) {
-      return approvalRequest.isStopped() && !approvalAnswer.isAnswered();
-    }
-  }
-
-  /**
    * Sends again the user's cards still waiting in a conversation to the
    * user's pages (EXO-97384): a page opened after a card was raised, from its
    * notification, never got it. Each card goes as first sent, marked
@@ -724,19 +826,35 @@ public class McpToolApprovalService {
     int sent = 0;
     for (Map.Entry<String, UserToolApprovalRequest> entry : userRequests.entrySet()) {
       UserToolApprovalRequest approvalRequest = entry.getValue();
-      Map<String, String> published = approvalRequest.getPublishedParameters();
-      UserToolApprovalAnswer approvalAnswer = userAnswers.get(entry.getKey());
-      if (published != null && username.equals(approvalRequest.getUsername())
-          && conversationId.equals(approvalRequest.getConversationId())
-          && !approvalRequest.isStopped()
-          && (approvalAnswer == null || (!approvalAnswer.isAnswered() && !approvalAnswer.isClaimed()))) {
-        Map<String, String> parameters = new HashMap<>(published);
-        parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
-        continuationService.sendMessage(username, COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
+      if (username.equals(approvalRequest.getUsername()) && conversationId.equals(approvalRequest.getConversationId())
+          && resendWaitingCard(approvalRequest, userAnswers.get(entry.getKey()))) {
         sent++;
       }
     }
     return sent;
+  }
+
+  /**
+   * Sends a card again as it is now, unless it doesn't wait any more.
+   *
+   * @param approvalRequest the card
+   * @param approvalAnswer  its answer, may be null
+   * @return whether it was sent
+   */
+  private boolean resendWaitingCard(UserToolApprovalRequest approvalRequest, UserToolApprovalAnswer approvalAnswer) {
+    synchronized (approvalRequest.getPublicationLock()) {
+      Map<String, String> parameters;
+      synchronized (approvalRequest) {
+        if (approvalRequest.getPublishedParameters() == null || approvalRequest.isEnded() || approvalRequest.isStopped()
+            || (approvalAnswer != null && !isWaiting(approvalRequest, approvalAnswer))) {
+          return false;
+        }
+        parameters = new HashMap<>(approvalRequest.getPublishedParameters());
+      }
+      parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
+      continuationService.sendMessage(approvalRequest.getUsername(), COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
+      return true;
+    }
   }
 
   /**
@@ -758,7 +876,12 @@ public class McpToolApprovalService {
     if (approvalRequest == null || !username.equals(approvalRequest.getUsername())) {
       return false;
     }
-    approvalRequest.setKeepOnTimeout(true);
+    synchronized (approvalRequest) {
+      if (approvalRequest.isEnded()) {
+        return false;
+      }
+      approvalRequest.setKeepOnTimeout(true);
+    }
     return true;
   }
 
@@ -800,7 +923,7 @@ public class McpToolApprovalService {
                             boolean approved,
                             boolean always,
                             McpToolGrantChoice choice) throws IllegalAccessException {
-    receiveAnswer(id, wsClientId, approved, always, false, choice, false, null);
+    receiveAnswer(id, wsClientId, approved, always, false, choice, false, null, 0);
   }
 
   /**
@@ -815,7 +938,33 @@ public class McpToolApprovalService {
    *                                  requesting user
    */
   public void receiveKeepAnswer(String id, String wsClientId) throws IllegalAccessException {
-    receiveAnswer(id, wsClientId, false, false, true, null, false, null);
+    receiveKeepAnswer(id, wsClientId, 0);
+  }
+
+  /**
+   * Keeps for later a card whose text may have been edited (EXO-98632).
+   *
+   * @param id         the call identifier
+   * @param wsClientId the CometD client that sent the answer
+   * @param revision   the revision the page shows
+   * @throws IllegalAccessException when the client isn't subscribed as the
+   *                                  requesting user
+   */
+  void receiveKeepAnswer(String id, String wsClientId, int revision) throws IllegalAccessException {
+    receiveAnswer(id, wsClientId, false, false, true, null, false, null, revision);
+  }
+
+  /**
+   * Records a yes to one revision of a card (EXO-98632).
+   *
+   * @param id         the call identifier
+   * @param wsClientId the CometD client that sent the answer
+   * @param revision   the revision the page shows
+   * @throws IllegalAccessException when the client isn't subscribed as the
+   *                                  requesting user
+   */
+  void receiveEditedAnswer(String id, String wsClientId, int revision) throws IllegalAccessException {
+    receiveAnswer(id, wsClientId, true, false, false, null, false, null, revision);
   }
 
   /**
@@ -836,7 +985,7 @@ public class McpToolApprovalService {
                                  AcceptedItems items,
                                  boolean always,
                                  McpToolGrantChoice choice) throws IllegalAccessException {
-    receiveAnswer(id, wsClientId, true, always, false, choice, true, items);
+    receiveAnswer(id, wsClientId, true, always, false, choice, true, items, 0);
   }
 
   /**
@@ -852,6 +1001,10 @@ public class McpToolApprovalService {
    * @param itemsNamed whether the answer is one that names items
    * @param items      the accepted items, null when it names none or they
    *                     can't be read
+   * @param revision   the revision of the card's text it was given for, 0 for a
+   *                     card never edited; not looked at for a no. For
+   *                     another one, nothing is recorded and the card is sent
+   *                     again
    * @throws IllegalAccessException when the client isn't subscribed as the
    *                                  requesting user
    */
@@ -862,7 +1015,8 @@ public class McpToolApprovalService {
                              boolean kept,
                              McpToolGrantChoice choice,
                              boolean itemsNamed,
-                             AcceptedItems items) throws IllegalAccessException {
+                             AcceptedItems items,
+                             int revision) throws IllegalAccessException {
     UserToolApprovalRequest approvalRequest = userRequests.get(id);
     UserToolApprovalAnswer approvalAnswer = userAnswers.get(id);
     if (approvalAnswer == null || approvalRequest == null) {
@@ -870,28 +1024,21 @@ public class McpToolApprovalService {
     } else if (!continuationBayeux.isSubscribed(approvalAnswer.getUsername(), wsClientId)) {
       throw new IllegalAccessException("User '%s' isn't subscribed with a valid WebSocket token.".formatted(approvalAnswer.getUsername()));
     }
+    boolean outdated;
     synchronized (approvalRequest) {
-      if (approvalAnswer.isAnswered() || approvalAnswer.isClaimed() || approvalRequest.isStopped()) {
-        return;
-      } else if (approved && !isChoiceRight(approvalRequest, itemsNamed, items)) {
-        // before any standing approval: the page may be older than the server
-        approvalAnswer.setChoiceMissing(true);
-        approvalAnswer.setAnswered(true);
-        approvalRequest.notifyAll();
+      if (!isWaiting(approvalRequest, approvalAnswer)) {
         return;
       }
-      approvalAnswer.setAcceptedItems(items);
-      if (!always) {
-        approvalAnswer.setAnswered(true);
-        approvalAnswer.setKept(kept);
-        approvalAnswer.setApproved(approved);
-        approvalRequest.notifyAll();
-        return;
-      } else if (approvalRequest.isTimedOut(timeout)) {
-        // the waiter may already have given up: no grant for a timed-out card
+      // given for another text than the one the card has now
+      outdated = (approved || kept) && approvalRequest.getRevision() != revision;
+      if (!outdated && recordAnswer(approvalRequest, approvalAnswer, approved, always, kept, itemsNamed, items)) {
         return;
       }
-      approvalAnswer.setClaimed(true);
+    }
+    if (outdated) {
+      // outside the card's lock
+      sendCurrentCard(id, approvalRequest);
+      return;
     }
     McpToolGrant grant = null;
     try {
@@ -904,6 +1051,48 @@ public class McpToolApprovalService {
         approvalRequest.notifyAll();
       }
     }
+  }
+
+  /**
+   * Records an answer to a waiting card, with the card's lock held.
+   *
+   * @param approvalRequest the card
+   * @param approvalAnswer  its answer
+   * @param approved        whether the call is approved
+   * @param always          whether the answer is "Always allow"
+   * @param kept            whether the card is kept for later
+   * @param itemsNamed      whether the answer is one that names items
+   * @param items           the accepted items, may be null
+   * @return false when the answer is only claimed: the caller creates its
+   *         standing approval, then records it
+   */
+  private boolean recordAnswer(UserToolApprovalRequest approvalRequest, // NOSONAR the answer's parts, each one its own
+                               UserToolApprovalAnswer approvalAnswer,
+                               boolean approved,
+                               boolean always,
+                               boolean kept,
+                               boolean itemsNamed,
+                               AcceptedItems items) {
+    if (approved && !isChoiceRight(approvalRequest, itemsNamed, items)) {
+      // before any standing approval: the page may be older than the server
+      approvalAnswer.setChoiceMissing(true);
+      approvalAnswer.setAnswered(true);
+      approvalRequest.notifyAll();
+      return true;
+    }
+    approvalAnswer.setAcceptedItems(items);
+    if (!always) {
+      approvalAnswer.setAnswered(true);
+      approvalAnswer.setKept(kept);
+      approvalAnswer.setApproved(approved);
+      approvalRequest.notifyAll();
+      return true;
+    } else if (approvalRequest.isTimedOut(timeout)) {
+      // the waiter may already have given up: no grant for a timed-out card
+      return true;
+    }
+    approvalAnswer.setClaimed(true);
+    return false;
   }
 
   /**
@@ -1223,9 +1412,11 @@ public class McpToolApprovalService {
     putActingIdentity(parameters, grantRequest);
     String message = JsonUtils.toJsonString(parameters);
     approvalRequest.setConversationId(conversationId);
-    approvalRequest.setPublishedParameters(new HashMap<>(parameters));
-    continuationService.sendMessage(username, COMETD_CHANNEL, message);
-    listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+    synchronized (approvalRequest.getPublicationLock()) {
+      approvalRequest.setPublishedParameters(new HashMap<>(parameters));
+      continuationService.sendMessage(username, COMETD_CHANNEL, message);
+      listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+    }
   }
 
   /**
@@ -1234,18 +1425,18 @@ public class McpToolApprovalService {
    * @param id             the call identifier
    * @param conversationId the chat conversation
    * @param toolName       the tool name shown
-   * @param toolInput      the call input shown
    * @param username       the user asked
    * @param approvalAnswer the answer
-   * @param grantRequest   the call as the server resolved it, may be null
+   * @param approvalRequest the card, with the call it shows now
    */
   private void sendApprovalAnswer(String id, // NOSONAR the card's parts, each one its own
                                   String conversationId,
                                   String toolName,
-                                  String toolInput,
                                   String username,
                                   UserToolApprovalAnswer approvalAnswer,
-                                  McpToolGrantRequest grantRequest) {
+                                  UserToolApprovalRequest approvalRequest) {
+    McpToolGrantRequest grantRequest = approvalRequest.getGrantRequest();
+    String toolInput = approvalRequest.getToolInput();
     Map<String, String> parameters = new HashMap<>();
     parameters.put(AI_AGENT_TOOL_ID_PARAM, id);
     parameters.put(AI_AGENT_TOOL_CONVERSATION_ID_PARAM, StringUtils.defaultIfBlank(conversationId, ""));
@@ -1268,6 +1459,9 @@ public class McpToolApprovalService {
         parameters.put(AI_AGENT_TOOL_GRANT_EXPIRES_AT_PARAM, String.valueOf(grant.getExpiresAt().toEpochMilli()));
       }
     }
+    if (approvalRequest.getRevision() > 0) {
+      parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
+    }
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
@@ -1287,18 +1481,18 @@ public class McpToolApprovalService {
    * @param turnId         the chat turn, published with a stopped answer only,
    *                         null otherwise
    * @param toolName       the tool name shown
-   * @param toolInput      the call input shown
    * @param username       the user asked
-   * @param grantRequest   the call as the server resolved it, may be null
+   * @param approvalRequest the card, with the call it shows now
    */
   private void sendApprovalEnd(UserToolRequestType type, // NOSONAR the card's parts, each one its own
                                String id,
                                String conversationId,
                                String turnId,
                                String toolName,
-                               String toolInput,
                                String username,
-                               McpToolGrantRequest grantRequest) {
+                               UserToolApprovalRequest approvalRequest) {
+    McpToolGrantRequest grantRequest = approvalRequest.getGrantRequest();
+    String toolInput = approvalRequest.getToolInput();
     Map<String, String> parameters = new HashMap<>(Map.of(AI_AGENT_TOOL_ID_PARAM,
                                                           id,
                                                           AI_AGENT_TOOL_CONVERSATION_ID_PARAM,
@@ -1312,6 +1506,9 @@ public class McpToolApprovalService {
                                                           AI_AGENT_TOOL_USERNAME_PARAM,
                                                           StringUtils.defaultIfBlank(username, "")));
     putTurnId(parameters, turnId);
+    if (approvalRequest.getRevision() > 0) {
+      parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
+    }
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
@@ -1352,6 +1549,30 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_ORIGIN_PARAM, actingIdentity.origin().name());
     if (actingIdentity.onBehalfOf() != null) {
       parameters.put(AI_AGENT_TOOL_ON_BEHALF_OF_PARAM, actingIdentity.onBehalfOf());
+    }
+  }
+
+  /**
+   * Sends a card again to its user, whose answer was for an older text: once
+   * per revision, since a page repeats its answer until it is confirmed.
+   *
+   * @param id              the call identifier
+   * @param approvalRequest the card
+   */
+  private void sendCurrentCard(String id, UserToolApprovalRequest approvalRequest) {
+    log.debug("An answer to approval request '{}' was for an older text", id);
+    synchronized (approvalRequest.getPublicationLock()) {
+      Map<String, String> parameters;
+      synchronized (approvalRequest) {
+        if (approvalRequest.isEnded() || approvalRequest.getPublishedParameters() == null
+            || approvalRequest.getToldRevision() == approvalRequest.getRevision()) {
+          return;
+        }
+        approvalRequest.setToldRevision(approvalRequest.getRevision());
+        parameters = new HashMap<>(approvalRequest.getPublishedParameters());
+      }
+      parameters.put(AI_AGENT_TOOL_RESENT_PARAM, "true");
+      continuationService.sendMessage(approvalRequest.getUsername(), COMETD_CHANNEL, JsonUtils.toJsonString(parameters));
     }
   }
 
@@ -1411,8 +1632,10 @@ public class McpToolApprovalService {
       String id = answerParts[1];
       if (!userRequests.containsKey(id)) {
         tellNotWaiting(from, id);
+      } else if (EDITED_ANSWER.equals(answerParts[2])) {
+        receiveEditedAnswer(id, from.getId(), readRevision(answerParts));
       } else if (KEEP_ANSWER.equals(answerParts[2])) {
-        receiveKeepAnswer(id, from.getId());
+        receiveKeepAnswer(id, from.getId(), answerParts.length > 3 ? readRevision(answerParts) : 0);
       } else if (ALWAYS_ANSWER.equals(answerParts[2])) {
         receiveAnswer(id, from.getId(), true, true, readGrantChoice(answerParts, 3));
       } else if (ITEMS_ANSWER.equals(answerParts[2])) {
@@ -1425,6 +1648,15 @@ public class McpToolApprovalService {
         receiveAnswer(id, from.getId(), Boolean.parseBoolean(answerParts[2]), false, null);
       }
       return true;
+    }
+
+    /**
+     * @param answerParts the parts of the answer
+     * @return the revision it names, or -1, which fits no card, when it can't
+     *         be read
+     */
+    private static int readRevision(String[] answerParts) {
+      return answerParts.length == 4 && answerParts[3].matches("\\d{1,9}") ? Integer.parseInt(answerParts[3]) : -1;
     }
 
     /**
