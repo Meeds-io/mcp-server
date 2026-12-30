@@ -606,6 +606,42 @@ public class McpToolApprovalService {
   }
 
   /**
+   * The call a waiting card shows.
+   *
+   * @param toolName      the MCP tool name
+   * @param toolInput     the call as the card shows it now
+   * @param proposedInput the call as the assistant made it
+   * @param revision      how many times its text was changed
+   */
+  record ShownCall(String toolName, String toolInput, String proposedInput, int revision) {
+  }
+
+  /**
+   * @param id       the call identifier
+   * @param username the user who reads it
+   * @return the call the card shows, or null when the card doesn't wait for
+   *         this user or has no text to edit
+   */
+  ShownCall getShownCall(String id, String username) {
+    UserToolApprovalRequest approvalRequest = id == null ? null : userRequests.get(id);
+    UserToolApprovalAnswer approvalAnswer = id == null ? null : userAnswers.get(id);
+    if (approvalRequest == null || approvalAnswer == null || username == null
+        || !username.equals(approvalRequest.getUsername())) {
+      return null;
+    }
+    synchronized (approvalRequest) {
+      if (!isWaiting(approvalRequest, approvalAnswer) || approvalRequest.getProposedInput() == null
+          || approvalRequest.getGrantRequest() == null) {
+        return null;
+      }
+      return new ShownCall(approvalRequest.getGrantRequest().toolName(),
+                           approvalRequest.getToolInput(),
+                           approvalRequest.getProposedInput(),
+                           approvalRequest.getRevision());
+    }
+  }
+
+  /**
    * Changes the call a waiting card shows, and publishes the card again with
    * its new revision (EXO-98632). An answer given for an earlier revision
    * approves nothing any more. The text is stored under the card's lock and
