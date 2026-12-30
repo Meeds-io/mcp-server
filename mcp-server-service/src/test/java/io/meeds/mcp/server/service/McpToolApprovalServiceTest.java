@@ -51,6 +51,7 @@ import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1033,9 +1034,9 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void itemsAnswerApprovesTheItemsItNames() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    CompletableFuture<AcceptedItems> future = requestItems(3);
+    Future<AcceptedItems> future = requestItems(3);
     answer("items:3,1");
-    assertThat(future.get(1, TimeUnit.SECONDS).numbers()).containsExactly(1, 3);
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(1, 3);
 
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
     verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
@@ -1047,9 +1048,9 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void aNoOnACardWithItemsDeniesTheCall() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    CompletableFuture<AcceptedItems> future = requestItems(3);
+    Future<AcceptedItems> future = requestItems(3);
     answer("false");
-    assertThatThrownBy(() -> future.get(1, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolDeniedException.class);
+    assertThatThrownBy(() -> future.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolDeniedException.class);
   }
 
   /**
@@ -1088,9 +1089,9 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void aRefusedYesIsToldToThePageAndTheModel() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    CompletableFuture<AcceptedItems> future = requestItems(3);
+    Future<AcceptedItems> future = requestItems(3);
     answer("true");
-    assertThatThrownBy(() -> future.get(1, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolRefusedException.class)
+    assertThatThrownBy(() -> future.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolRefusedException.class)
                                                               .hasMessageContaining("nothing was written")
                                                               .hasMessageContaining("make no other call");
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
@@ -1106,14 +1107,14 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void aWholeCardTellsNothingOfItems() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> service.requestApproval(REQUEST_ID,
-                                                                                                    "conv",
-                                                                                                    "tool",
-                                                                                                    "{}",
-                                                                                                    USERNAME));
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(REQUEST_ID,
+                                                                            "conv",
+                                                                            "tool",
+                                                                            "{}",
+                                                                            USERNAME));
     awaitRequestRegistered(REQUEST_ID);
     answer("true");
-    assertThat(future.get(1, TimeUnit.SECONDS)).isTrue();
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
     verify(continuationService, times(2)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
     assertThat(sent.getAllValues()).noneMatch(json -> json.contains("itemCount") || json.contains("acceptedItems")
@@ -1127,11 +1128,11 @@ class McpToolApprovalServiceTest {
   @SneakyThrows
   void aCardWithItemsSentAgainStillAsksThem() {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
-    CompletableFuture<AcceptedItems> future = requestItems(3);
-    verify(continuationService, timeout(1000)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), any());
+    Future<AcceptedItems> future = requestItems(3);
+    verify(continuationService, timeout(TimeUnit.SECONDS.toMillis(WAIT_SECONDS))).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), any());
     assertThat(service.resendWaitingCards(USERNAME, "conv")).isEqualTo(1);
     answer("items:1");
-    assertThat(future.get(1, TimeUnit.SECONDS).numbers()).containsExactly(1);
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(1);
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
     verify(continuationService, times(3)).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), sent.capture());
     assertThat(sent.getAllValues().get(1)).contains("\"resent\":\"true\"", "\"itemCount\":\"3\"");
@@ -1190,9 +1191,9 @@ class McpToolApprovalServiceTest {
     when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
     McpToolGrantChoice choice = new McpToolGrantChoice(McpToolGrantScope.AGENT, 7, false);
     when(grantService.parseChoice("AGENT", "7", "ANY")).thenReturn(choice);
-    CompletableFuture<AcceptedItems> future = requestItems(3);
+    Future<AcceptedItems> future = requestItems(3);
     answer("items:2:always:AGENT:7:ANY");
-    assertThat(future.get(1, TimeUnit.SECONDS).numbers()).containsExactly(2);
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS).numbers()).containsExactly(2);
     verify(grantService, times(1)).createGrant(any(), eq(choice), any());
   }
 
@@ -1217,18 +1218,17 @@ class McpToolApprovalServiceTest {
       .isInstanceOf(IllegalArgumentException.class);
   }
 
-  private CompletableFuture<AcceptedItems> requestItems(int itemCount) {
-    CompletableFuture<AcceptedItems> future =
-                                            CompletableFuture.supplyAsync(() -> service.requestItemsApproval(REQUEST_ID,
-                                                                                                             "conv",
-                                                                                                             null,
-                                                                                                             "tool",
-                                                                                                             "{}",
-                                                                                                             USERNAME,
-                                                                                                             grantRequest(),
-                                                                                                             true,
-                                                                                                             null,
-                                                                                                             itemCount));
+  private Future<AcceptedItems> requestItems(int itemCount) {
+    Future<AcceptedItems> future = cardCalls.submit(() -> service.requestItemsApproval(REQUEST_ID,
+                                                                                       "conv",
+                                                                                       null,
+                                                                                       "tool",
+                                                                                       "{}",
+                                                                                       USERNAME,
+                                                                                       grantRequest(),
+                                                                                       true,
+                                                                                       null,
+                                                                                       itemCount));
     awaitRequestRegistered(REQUEST_ID);
     return future;
   }
