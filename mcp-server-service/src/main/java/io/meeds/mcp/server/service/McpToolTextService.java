@@ -19,6 +19,7 @@
 package io.meeds.mcp.server.service;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -108,12 +109,13 @@ public class McpToolTextService {
       if (text.equals(shown.getValue())) {
         continue;
       }
-      String previous = arguments.get(argument).stringValue();
+      String key = getKeys(arguments, argument).getFirst();
+      String previous = arguments.get(key).stringValue();
       CardEdit refusal = checkText(revision, argument, formats.get(argument), previous, text);
       if (refusal != null) {
         return refusal;
       }
-      arguments.put(argument, EditableTextUtils.toToolText(formats.get(argument), text));
+      arguments.put(key, EditableTextUtils.toToolText(formats.get(argument), text));
       changed = true;
     }
     return changed ? editCard(id, username, revision, arguments) : CardEdit.done(revision);
@@ -137,11 +139,14 @@ public class McpToolTextService {
     }
     ObjectNode arguments = readArguments(call.toolInput());
     ObjectNode proposed = readArguments(call.proposedInput());
-    Set<String> names = readTexts(arguments, toolService.getTextArguments(call.toolName())).keySet();
-    if (names.isEmpty() || proposed == null || !names.stream().allMatch(name -> isText(proposed.get(name)))) {
+    List<String> keys = readTexts(arguments, toolService.getTextArguments(call.toolName())).keySet()
+                                                                                           .stream()
+                                                                                           .map(name -> getKeys(arguments, name).getFirst())
+                                                                                           .toList();
+    if (keys.isEmpty() || proposed == null || !keys.stream().allMatch(key -> isText(proposed.get(key)))) {
       return CardEdit.refused(Refusal.NOT_EDITABLE, revision);
     }
-    names.forEach(name -> arguments.set(name, proposed.get(name)));
+    keys.forEach(key -> arguments.set(key, proposed.get(key)));
     return editCard(id, username, revision, arguments);
   }
 
@@ -214,7 +219,12 @@ public class McpToolTextService {
       return texts;
     }
     for (Map.Entry<String, String> format : formats.entrySet()) {
-      JsonNode value = arguments.get(format.getKey());
+      List<String> keys = getKeys(arguments, format.getKey());
+      if (keys.size() > 1) {
+        // the tool would receive one of them only, maybe not the edited one
+        return Map.of();
+      }
+      JsonNode value = keys.isEmpty() ? null : arguments.get(keys.getFirst());
       if (value == null || value.isNull()) {
         continue;
       }
@@ -225,6 +235,19 @@ public class McpToolTextService {
       texts.put(format.getKey(), text);
     }
     return texts;
+  }
+
+  /**
+   * Finds a text in a call the way the tool receives it: {@code html_content}
+   * and {@code htmlContent} are the same argument.
+   *
+   * @param arguments the arguments of a call
+   * @param name      the name of a text, as the tool's definition says
+   * @return each name the call gives it, usually one
+   */
+  private static List<String> getKeys(ObjectNode arguments, String name) {
+    String boundName = McpToolUtils.toCamelCase(name);
+    return arguments.propertyNames().stream().filter(key -> boundName.equals(McpToolUtils.toCamelCase(key))).toList();
   }
 
   /**

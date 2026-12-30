@@ -176,6 +176,26 @@ class McpToolTextServiceTest {
     notEdited();
   }
 
+  /** The tool receives one value of an argument written twice: never edited. */
+  @Test
+  void aTextTheCallHoldsTwiceIsNotEdited() {
+    for (String input : new String[] { "{\"htmlContent\":\"A\",\"html_content\":\"B\"}", "{\"html_content\":\"B\",\"htmlContent\":\"A\"}" }) {
+      shows("create_activity", input);
+      assertNull(service.getTexts(ID, USERNAME), input);
+      assertEquals(Refusal.NOT_EDITABLE, service.editTexts(ID, USERNAME, 2, Map.of("html_content", "C")).refusal(), input);
+      assertEquals(Refusal.NOT_EDITABLE, service.restoreTexts(ID, USERNAME, 2).refusal(), input);
+    }
+    notEdited();
+  }
+
+  @Test
+  void aTextIsEditedUnderTheNameTheCallGivesIt() {
+    shows("create_activity", "{\"htmlContent\":\"A\"}");
+    assertEquals(Map.of("html_content", "A"), service.getTexts(ID, USERNAME).texts());
+    assertTrue(service.editTexts(ID, USERNAME, 2, Map.of("html_content", "C")).isDone());
+    edited("{\"htmlContent\":\"<p>C</p>\"}");
+  }
+
   @Test
   void anAbsentTextIsNotAsked() {
     shows("send_email", "{\"subject\":null,\"body\":\"One\"}");

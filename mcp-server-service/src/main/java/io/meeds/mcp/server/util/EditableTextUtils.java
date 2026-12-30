@@ -70,7 +70,7 @@ public final class EditableTextUtils {
 
   private static final Pattern SPACES_AROUND_BREAK  = Pattern.compile(" ?\\n ?");
 
-  private static final Pattern LINE_BREAKS          = Pattern.compile("\\s*+[\\n\\r\\u000B\\f\\u0085\\u2028\\u2029]\\s*+");
+  private static final Pattern LINE_BREAKS          = Pattern.compile("[\\n\\r\\u000B\\f\\u0085\\u2028\\u2029]++");
 
   /** An entity, or what a browser may read as one without its semicolon. */
   private static final Pattern ENTITY               = Pattern.compile("&(?:#\\w++;?|[a-z]\\w*+;?|[A-Z]\\w*+;)");
@@ -81,11 +81,12 @@ public final class EditableTextUtils {
   private static final Pattern CONTENT_LINK         = Pattern.compile("/[A-Za-z][\\w-]*+:[^/\\s<]++");
 
   /**
-   * What the stream reads as a mention, {@code @username} or
-   * {@code @role:spaceIdentityId}: the characters are those of social's
-   * MentionUtils.
+   * The characters of a mention, {@code @username} or
+   * {@code @role:spaceIdentityId}: those of social's MentionUtils, which reads
+   * one from an {@code @} to the end of the run. A run is read once, however
+   * many {@code @} it holds.
    */
-  private static final Pattern MENTION              = Pattern.compile("@([^\\s<>/%'\"=]++)(?=[<\\s]|$)");
+  private static final Pattern MENTION_RUN          = Pattern.compile("[^\\s<>/%'\"=]++");
 
   private EditableTextUtils() {
     // Static methods only
@@ -114,7 +115,8 @@ public final class EditableTextUtils {
    * @param format the format of a text, one {@link #toPlainText} reads
    * @param text   the plain text typed by the user
    * @return the text as its tool takes it: what was typed is shown as it was,
-   *         HTML and Markdown marks included
+   *         HTML and Markdown marks included, but several spaces in a row,
+   *         which HTML shows as one
    */
   public static String toToolText(String format, String text) {
     return switch (format) {
@@ -178,10 +180,17 @@ public final class EditableTextUtils {
    * @return whom it mentions, users and roles, in lower case
    */
   private static Set<String> getMentions(String content) {
-    return MENTION.matcher(McpToolUtils.contentToHtml(content))
-                  .results()
-                  .map(mention -> mention.group(1).toLowerCase(Locale.ROOT))
-                  .collect(Collectors.toCollection(HashSet::new));
+    String html = McpToolUtils.contentToHtml(content);
+    Set<String> mentions = new HashSet<>();
+    Matcher run = MENTION_RUN.matcher(html);
+    while (run.find()) {
+      String mention = StringUtils.substringAfter(run.group(), "@");
+      boolean ended = run.end() == html.length() || html.charAt(run.end()) == '<' || Character.isWhitespace(html.charAt(run.end()));
+      if (ended && !mention.isEmpty()) {
+        mentions.add(mention.toLowerCase(Locale.ROOT));
+      }
+    }
+    return mentions;
   }
 
   /**
@@ -290,14 +299,16 @@ public final class EditableTextUtils {
   /**
    * @param text a text with its entities
    * @return the text they stand for, or null when one isn't known, or stands
-   *         for a line break or a space that wouldn't be shown
+   *         for a line break, for a space that wouldn't be shown, or for a
+   *         control character, which a browser shows as another one
    */
   private static String decode(String text) {
     Matcher entity = ENTITY.matcher(text);
     StringBuilder decoded = new StringBuilder();
     while (entity.find()) {
       String character = "&apos;".equals(entity.group()) ? "'" : HtmlUtils.htmlUnescape(entity.group());
-      if (character.equals(entity.group()) || HTML_SPACES.matcher(character).matches()) {
+      if (character.equals(entity.group()) || HTML_SPACES.matcher(character).matches()
+          || character.chars().anyMatch(Character::isISOControl)) {
         return null;
       }
       entity.appendReplacement(decoded, Matcher.quoteReplacement(character));

@@ -29,8 +29,10 @@ import static io.meeds.mcp.server.util.EditableTextUtils.toToolText;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -60,7 +62,7 @@ class EditableTextUtilsTest {
   @ParameterizedTest
   @ValueSource(strings = { "<p>a <b>b</b></p>", "<p>a <a href=\"https://x.y\">b</a></p>", "<p style=\"color:red\">a</p>",
       "<ul><li>a</li></ul>", "<h1>a</h1>", "a < b", "<p>a</p></p>", "<!-- a -->b", "<p>a&#10;b</p>", "<p>&unknown;</p>",
-      "<p>a&copy b</p>", "<img src=\"x\">" })
+      "<p>a&copy b</p>", "<p>a &#150; b</p>", "<p>a&#1;b</p>", "<img src=\"x\">" })
   void aTextThatWouldLoseSomethingIsNotEdited(String html) {
     assertNull(toPlainText(HTML_FORMAT, html));
   }
@@ -102,6 +104,7 @@ class EditableTextUtilsTest {
   void aLineHasNoBreakAndPlainTextIsKept() {
     assertEquals("Hello Bcc: x@y.z", toToolText(LINE_FORMAT, " Hello\r\nBcc: x@y.z\u2028"));
     assertEquals("a b", toPlainText(LINE_FORMAT, "a\nb"));
+    assertEquals("a b c d e", toToolText(LINE_FORMAT, "a\rb\r\nc\u0085d\u000Be"));
     assertEquals(" <b>*a*\n", toToolText(PLAIN_FORMAT, " <b>*a*\n"));
     assertEquals(" <b>*a*\n", toPlainText(PLAIN_FORMAT, " <b>*a*\n"));
   }
@@ -122,6 +125,29 @@ class EditableTextUtilsTest {
     assertEquals(1, getNewMentions(CONTENT_FORMAT, previous, toToolText(CONTENT_FORMAT, "Hi @role:13")).size());
     // an e-mail notifies its receivers only
     assertEquals(Set.of(), getNewMentions(HTML_FORMAT, "a", toToolText(HTML_FORMAT, "write to a@b.com")));
+  }
+
+  /** The mentions social reads, and what it doesn't read as one. */
+  @Test
+  void aMentionIsReadAsTheStreamReadsIt() {
+    assertEquals(Set.of("john"), getNewMentions(CONTENT_FORMAT, "a", "<p>@John</p>"));
+    assertEquals(Set.of("b.com"), getNewMentions(CONTENT_FORMAT, "a", "<p>write to a@b.com</p>"));
+    assertEquals(Set.of("@mary"), getNewMentions(CONTENT_FORMAT, "a", "<p>@@mary</p>"));
+    assertEquals(Set.of(), getNewMentions(CONTENT_FORMAT, "a", "<p>@ @john/x @mary=</p>"));
+  }
+
+  @Test
+  void aLongTextIsReadQuickly() {
+    String signs = "@".repeat(50_000);
+    String spaces = " ".repeat(65_000);
+    assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+      getNewMentions(CONTENT_FORMAT, "a", toToolText(CONTENT_FORMAT, signs + "/"));
+      getNewMentions(CONTENT_FORMAT, "a", toToolText(CONTENT_FORMAT, signs + ">/"));
+      toPlainText(LINE_FORMAT, spaces + "x");
+      toPlainText(LINE_FORMAT, "x" + spaces + "x");
+      toPlainText(HTML_FORMAT, "x" + spaces + "x");
+      toPlainText(HTML_FORMAT, "&".repeat(50_000));
+    });
   }
 
   @Test
