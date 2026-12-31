@@ -101,6 +101,9 @@ class EditedCallTest {
 
   private static final String                 TOOL_NAME   = "send_thing";
 
+  private static final String                 SCHEMA      =
+                                                     "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\"},\"space_id\":{\"type\":\"integer\"}}}";
+
   private static final String                 PROPOSED    = "{\"message\":\"proposed\"}";
 
   private static final String                 EDITED      = "{\"message\":\"edited\"}";
@@ -137,7 +140,7 @@ class EditedCallTest {
     when(mcpServerToolService.getToolDefinitionByMethodName(TOOL_METHOD)).thenReturn(new SimpleToolDefinition(TOOL_NAME,
                                                                                                              "Send",
                                                                                                              "Sends a thing",
-                                                                                                             "{\"type\":\"object\"}",
+                                                                                                             SCHEMA,
                                                                                                              true,
                                                                                                              false,
                                                                                                              null));
