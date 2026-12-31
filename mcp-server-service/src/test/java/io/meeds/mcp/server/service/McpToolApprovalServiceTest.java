@@ -1260,8 +1260,8 @@ class McpToolApprovalServiceTest {
   }
 
   /**
-   * The card carries the title of its tool's definition, whichever way the call
-   * writes the tool's name; without one, it says nothing of it.
+   * The card carries the title of its tool's definition; without one, it says
+   * nothing of it.
    */
   @Test
   @SneakyThrows
