@@ -19,9 +19,16 @@
 package io.meeds.mcp.server.service;
 
 import static io.meeds.mcp.server.util.McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_KIND_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ACTOR_USER_NAME_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_AGENT_CHAIN_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_CONVERSATION_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID;
 import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ON_BEHALF_OF_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_ORIGIN_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_SPACE_SCOPE_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.TOOL_CONTEXT_USER_NAME_PARAM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -71,6 +78,8 @@ import org.exoplatform.services.security.Identity;
 
 import io.meeds.mcp.server.constant.UserToolRequestType;
 import io.meeds.mcp.server.model.SimpleToolDefinition;
+import io.meeds.mcp.server.model.SpaceScopeDeclaration;
+import io.meeds.mcp.server.model.SpaceScopeRefusedException;
 import io.meeds.mcp.server.model.UserToolDeniedException;
 import io.meeds.mcp.server.model.UserToolExecution;
 import io.meeds.mcp.server.model.UserToolKeptException;
@@ -209,6 +218,57 @@ class EditedCallTest {
     assertNull(plugin.received);
   }
 
+  /**
+   * The time a post is planned for passes while its user writes: the tool
+   * refuses after the yes, nothing is sent, the assistant reads why, and the
+   * step keeps both texts. Mutants: the reason hidden; the step told as done;
+   * the step told with the assistant's text alone.
+   */
+  @Test
+  void anEditedCallWhoseTimePassedWhileItsUserWroteSendsNothing() {
+    answerCard(EDITED, null);
+    plugin.refusal = "The scheduled publication time must be in the future";
+    IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(PROPOSED));
+    assertEquals(plugin.refusal, refused.getMessage());
+    assertNull(plugin.received);
+    assertSteps(UserToolRequestType.TOOL_EXECUTION_START, UserToolRequestType.TOOL_EXECUTION_ERROR);
+    assertEquals("Error: " + plugin.refusal, lastStep().getToolOutput());
+  }
+
+  /**
+   * A call limited to a space shows its card and sends the edited text; one in
+   * another space is refused before any card. Mutants: the space not checked;
+   * the assistant's text sent.
+   */
+  @Test
+  void anEditedCallLimitedToASpaceStaysInIt() {
+    SimpleToolDefinition definition = mcpServerToolService.getToolDefinitionByMethodName(TOOL_METHOD);
+    definition.setSpaceScope(new SpaceScopeDeclaration("space_id", null, null, null, false, List.of("message"), null, false, null, null));
+    MockHttpServletRequest request = (MockHttpServletRequest) ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest();
+    Map.of(TOOL_CONTEXT_USER_NAME_PARAM, USERNAME,
+           TOOL_CONTEXT_ACTOR_KIND_PARAM, "USER",
+           TOOL_CONTEXT_ACTOR_USER_NAME_PARAM, USERNAME,
+           TOOL_CONTEXT_ON_BEHALF_OF_PARAM, USERNAME,
+           TOOL_CONTEXT_AGENT_CHAIN_PARAM, "[]",
+           TOOL_CONTEXT_ORIGIN_PARAM, "PROPOSAL",
+           TOOL_CONTEXT_SPACE_SCOPE_PARAM, "12").forEach(request::addHeader);
+    when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+      .thenAnswer(invocation -> {
+        String edited = "{\"space_id\":12,\"message\":\"edited\"}";
+        Consumer<String> onEdited = invocation.getArgument(10);
+        onEdited.accept(edited);
+        return edited;
+      });
+
+    assertThrows(SpaceScopeRefusedException.class, () -> toolCallback.call("{\"space_id\":13,\"message\":\"proposed\"}"));
+    verify(mcpToolApprovalService, never())
+      .requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+    assertNull(plugin.received);
+
+    toolCallback.call("{\"space_id\":12,\"message\":\"proposed\"}");
+    assertEquals("edited", plugin.received);
+  }
+
   @Test
   void aCardThatTellsNoTextIsRefused() {
     assertThrows(UserToolDeniedException.class, () -> toolCallback.call(PROPOSED));
@@ -285,11 +345,16 @@ class EditedCallTest {
 
     private String received;
 
+    private String refusal;
+
     /**
      * @param message the text to send
      * @return what was sent
      */
     public String sendThing(String message) {
+      if (refusal != null) {
+        throw new IllegalArgumentException(refusal);
+      }
       received = message;
       return "sent " + message;
     }
