@@ -1277,6 +1277,9 @@ class McpToolApprovalServiceTest {
     assertThat(cardOf("deleteSpace")).contains("\"toolTitle\":\"Delete a space\"");
     assertThat(cardOf("leaveSpace")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
     assertThat(cardOf("unknownTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+
+    when(toolService.getToolDefinitionByMethodName("brokenTool")).thenThrow(new IllegalStateException("unreadable"));
+    assertThat(cardOf("brokenTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
   }
 
   /**

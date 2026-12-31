@@ -1618,16 +1618,24 @@ public class McpToolApprovalService {
   /**
    * Adds the title of the tool's definition to a card, which then reads as the
    * same call does once kept for later. A card without it keeps the title its
-   * page makes from the tool's name.
+   * page makes from the tool's name: a definition that can't be read never holds
+   * the card back.
    *
    * @param parameters the card's parameters
    * @param toolName   the tool name shown
    */
   private void putToolTitle(Map<String, String> parameters, String toolName) {
-    McpServerToolService toolService = StringUtils.isBlank(toolName) ? null : toolServices.getIfAvailable();
-    SimpleToolDefinition definition = toolService == null ? null : toolService.getToolDefinitionByMethodName(toolName);
-    if (definition != null && StringUtils.isNotBlank(definition.getTitle())) {
-      parameters.put(AI_AGENT_TOOL_TITLE_PARAM, definition.getTitle());
+    if (toolServices == null || StringUtils.isBlank(toolName)) {
+      return;
+    }
+    try {
+      McpServerToolService toolService = toolServices.getIfAvailable();
+      SimpleToolDefinition definition = toolService == null ? null : toolService.getToolDefinitionByMethodName(toolName);
+      if (definition != null && StringUtils.isNotBlank(definition.getTitle())) {
+        parameters.put(AI_AGENT_TOOL_TITLE_PARAM, definition.getTitle());
+      }
+    } catch (RuntimeException e) {
+      log.warn("The title of tool '{}' couldn't be read, its card is sent without it", toolName, e);
     }
   }
 
