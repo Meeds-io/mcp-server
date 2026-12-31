@@ -107,4 +107,11 @@ public class UserToolExecution {
   // Workaround javadoc error not reading lombok classes
   public static class UserToolExecutionBuilder { // NOSONAR
   }
+
+  /**
+   * The call as the assistant made it, when the user changed its text on the
+   * card (EXO-98632), or null.
+   */
+  private String              proposedInput;
+
 }

@@ -321,6 +321,20 @@ public class McpServerToolService {
   }
 
   /**
+   * Tells which arguments of a tool are texts the user may change on the card,
+   * as the add-on that ships it says in its definition
+   * ({@code text_arguments}).
+   *
+   * @param toolName the MCP tool name
+   * @return the format of each argument by its name, empty when the card is
+   *         approved as it is
+   */
+  public Map<String, String> getTextArguments(String toolName) {
+    SimpleToolDefinition toolDefinition = StringUtils.isBlank(toolName) ? null : getToolDefinition(toolName);
+    return toolDefinition == null || toolDefinition.getTextArguments() == null ? Map.of() : toolDefinition.getTextArguments();
+  }
+
+  /**
    * @return the names of the tools marked "always ask", by the add-on that
    *         ships them or by an administrator, sorted
    * @throws IllegalStateException when the flags can't be read
@@ -1006,6 +1020,7 @@ public class McpServerToolService {
     savedDefinition.setApprovalOutsideChat(shippedDefinition.isApprovalOutsideChat());
     savedDefinition.setAlwaysAsk(shippedDefinition.isAlwaysAsk());
     savedDefinition.setItemsArgument(shippedDefinition.getItemsArgument());
+    savedDefinition.setTextArguments(shippedDefinition.getTextArguments());
     savedDefinition.setAnnotations(withReadOnlyHint(savedDefinition.getAnnotations(),
                                                     shippedDefinition.getAnnotations() == null ? null :
                                                                                                shippedDefinition.getAnnotations()

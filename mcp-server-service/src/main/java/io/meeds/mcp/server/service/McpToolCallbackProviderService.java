@@ -60,6 +60,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -458,6 +459,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
           if (outsideChat || !runApprovedCall(turnId, receivedInput, grantRequest, executionBuilder)) {
             McpToolApproval approval = approveCall(id,
                                                    turnId,
+                                                   receivedInput,
                                                    grantRequest,
                                                    alwaysAsk,
                                                    outsideChat,
@@ -468,6 +470,12 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
             approvedOnPlatform = approval.onPlatform();
             if (toldItems == null) {
               acceptedItems = approval.acceptedItems();
+            }
+            if (approval.editedInput() != null) {
+              // the text the user approved, and no other. What the tool checks
+              // is read as it stands now, not as it was before the card
+              toolInput = approval.editedInput();
+              RequestLifeCycle.restartTransaction();
             }
           }
         } else {
@@ -1078,6 +1086,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      * @param turnId           the chat turn that started the call, echoed on
      *                           the card and by which its user can stop it;
      *                           never used to approve anything
+     * @param receivedInput    the call as the assistant made it
      * @param grantRequest     the call as the server resolved it
      * @param alwaysAsk        whether the tool is marked "always ask"
      * @param outsideChat      whether the call is an outside AI app's, for a
@@ -1094,6 +1103,7 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
      */
     private McpToolApproval approveCall(String id, // NOSONAR the call's parts, each one its own
                                         String turnId,
+                                        String receivedInput,
                                         McpToolGrantRequest grantRequest,
                                         boolean alwaysAsk,
                                         boolean outsideChat,
@@ -1144,6 +1154,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                                grantable,
                                                                                offeredConstraint,
                                                                                itemCount));
+      }
+      if (!mcpServerToolService.getTextArguments(grantRequest.toolName()).isEmpty()) {
+        return approveText(id, turnId, receivedInput, grantRequest, grantable, offeredConstraint, executionBuilder);
       }
       boolean approved = mcpToolApprovalService.requestApproval(id,
                                                                 grantRequest.conversationId(),
@@ -1229,6 +1242,50 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
         throw new UserToolDeniedException(McpToolApprovalService.DENIED_RESULT);
       }
       return approver;
+    }
+
+    /**
+     * Asks a person on a card whose text may be changed first (EXO-98632). Once
+     * it was, each later step of the call is traced with the new text and with
+     * the call as the assistant made it, however the card ends.
+     *
+     * @param id                the call identifier
+     * @param turnId            the chat turn that started the call
+     * @param receivedInput     the call as the assistant made it
+     * @param grantRequest      the call as the server resolved it
+     * @param grantable         whether the card may offer "Always allow"
+     * @param offeredConstraint the argument limit the card may offer, or null
+     * @param executionBuilder  the trace builder of the call
+     * @return who approved the call, and the call to run when it was edited
+     */
+    private McpToolApproval approveText(String id,
+                                        String turnId,
+                                        String receivedInput,
+                                        McpToolGrantRequest grantRequest,
+                                        boolean grantable,
+                                        McpToolGrantConstraint offeredConstraint,
+                                        UserToolExecutionBuilder executionBuilder) {
+      String approver = getAskedUser(grantRequest);
+      AtomicBoolean edited = new AtomicBoolean();
+      String approvedInput = mcpToolApprovalService.requestTextApproval(id,
+                                                                        grantRequest.conversationId(),
+                                                                        turnId,
+                                                                        toolMethod.getName(),
+                                                                        grantRequest.toolInput(),
+                                                                        receivedInput,
+                                                                        approver,
+                                                                        grantRequest,
+                                                                        grantable,
+                                                                        offeredConstraint,
+                                                                        input -> {
+                                                                          edited.set(true);
+                                                                          executionBuilder.toolInput(input)
+                                                                                          .proposedInput(receivedInput);
+                                                                        });
+      if (approvedInput == null) {
+        throw new UserToolDeniedException(McpToolApprovalService.DENIED_RESULT);
+      }
+      return new McpToolApproval(approver, false, null, edited.get() ? approvedInput : null);
     }
 
     /**

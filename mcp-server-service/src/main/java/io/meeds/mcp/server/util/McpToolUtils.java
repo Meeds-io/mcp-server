@@ -296,6 +296,13 @@ public class McpToolUtils {
   public static final String        TOOL_CONTEXT_TARGET_STATE_PARAM               = "targetState";
 
   /**
+   * Header of the internal client: its own id of the call, sent back with each
+   * step of it, so that the client tells two identical calls apart. It decides
+   * nothing here. See {@link #getCurrentCallId()}.
+   */
+  public static final String        TOOL_CONTEXT_CALL_ID_PARAM                    = "callId";
+
+  /**
    * Header of the internal client: {@code true} when the user started the turn
    * by tapping a choice the assistant wrote, so that every call of the turn
    * that changes something asks for their approval. It can only make the
@@ -324,6 +331,9 @@ public class McpToolUtils {
    * that the page can match the card to the call it started.
    */
   public static final String        AI_AGENT_TOOL_TURN_ID_PARAM                   = "turnId";
+
+  /** The internal client's own id of the call, on each step of a call it named. */
+  public static final String        AI_AGENT_TOOL_CALL_ID_PARAM                   = "callId";
 
   /**
    * Marks an approval card sent again to a page opened after it was raised
@@ -361,6 +371,30 @@ public class McpToolUtils {
    * which items, so that nothing was approved.
    */
   public static final String        AI_AGENT_TOOL_CHOICE_MISSING_PARAM            = "choiceMissing";
+
+  /**
+   * Parameter of a card whose text was edited, and of its end: how many times
+   * the text changed. Absent on a card never edited, which reads as 0.
+   */
+  public static final String        AI_AGENT_TOOL_REVISION_PARAM                  = "revision";
+
+  /**
+   * Parameter of a card whose text was edited: when its wait ends, in
+   * milliseconds since the epoch, which an edit doesn't change.
+   */
+  public static final String        AI_AGENT_TOOL_WAITS_UNTIL_PARAM               = "waitsUntil";
+
+  /**
+   * Parameter of a card sent again because its user's answer was for an older
+   * text: nothing was approved nor kept.
+   */
+  public static final String        AI_AGENT_TOOL_ANSWER_OUTDATED_PARAM          = "answerOutdated";
+
+  /**
+   * Parameter of each step of a call whose text was edited: the call as the
+   * assistant made it, by which it recognizes it.
+   */
+  public static final String        AI_AGENT_TOOL_PROPOSED_INPUT_PARAM            = "proposedInput";
 
   /**
    * What {@link #inlineMarkdownToHtml(String)} keeps as typed: a backslash, an
@@ -1376,6 +1410,18 @@ public class McpToolUtils {
    */
   public static Long getCurrentRunId() {
     return getInternalIdHeader(TOOL_CONTEXT_RUN_ID_PARAM);
+  }
+
+  /**
+   * Resolves the internal client's own id of the current Tool call, from the
+   * {@link #TOOL_CONTEXT_CALL_ID_PARAM} header of that client only.
+   *
+   * @return the id, or null when the call came with none or with one longer
+   *         than {@link #MAX_TURN_ID_LENGTH}
+   */
+  public static String getCurrentCallId() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    return request == null ? null : normalizeTurnId(request.getHeader(TOOL_CONTEXT_CALL_ID_PARAM));
   }
 
   /**

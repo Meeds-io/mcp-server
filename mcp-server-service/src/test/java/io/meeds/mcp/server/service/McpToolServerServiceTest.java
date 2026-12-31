@@ -1124,6 +1124,7 @@ class McpToolServerServiceTest {
     SimpleToolDefinition marked = tool(ALPHA_TOOL, "Old", TYPE_OBJECT, true, false);
     marked.setAlwaysAsk(true);
     marked.setItemsArgument("changes");
+    marked.setTextArguments(Map.of("message", "plain"));
     mcpServerToolService.setToolDefinitions(Map.of(ALPHA_TOOL, marked));
     ArgumentCaptor<SettingValue<?>> stored = ArgumentCaptor.forClass(SettingValue.class);
 
@@ -1137,6 +1138,9 @@ class McpToolServerServiceTest {
     assertEquals("changes", mcpServerToolService.getItemsArgument(ALPHA_TOOL));
     assertNull(mcpServerToolService.getItemsArgument("unknown_tool"));
     assertNull(mcpServerToolService.getItemsArgument(" "));
+    assertEquals(Map.of("message", "plain"), mcpServerToolService.getTextArguments(ALPHA_TOOL));
+    assertEquals(Map.of(), mcpServerToolService.getTextArguments("unknown_tool"));
+    assertEquals(Map.of(), mcpServerToolService.getTextArguments(" "));
   }
 
   @Test
@@ -1411,11 +1415,13 @@ class McpToolServerServiceTest {
     SimpleToolDefinition shippedAlpha = tool(ALPHA_TOOL, "ParsedDesc", TYPE_OBJECT, true, false);
     shippedAlpha.setAlwaysAsk(true);
     shippedAlpha.setItemsArgument("changes");
+    shippedAlpha.setTextArguments(Map.of("message", "plain"));
     SimpleToolDefinition shippedBeta = tool(BETA_TOOL, "ParsedBeta", TYPE_OBJECT, true, false);
     SimpleToolDefinition savedAlpha = tool(ALPHA_TOOL, "SavedDesc", TYPE_OBJECT, false, false);
     SimpleToolDefinition savedBeta = tool(BETA_TOOL, "SavedBeta", TYPE_OBJECT, true, false);
     savedBeta.setAlwaysAsk(true);
     savedBeta.setItemsArgument("changes");
+    savedBeta.setTextArguments(Map.of("message", "plain"));
     storeDefinitions(McpToolUtils.toJsonStringBase64(new ToolDefinitionMethods(List.of(savedAlpha, savedBeta))));
     mockContainerResources(writeToolDefinitionsJson(tmp, List.of(shippedAlpha, shippedBeta)));
 
@@ -1428,6 +1434,9 @@ class McpToolServerServiceTest {
     assertEquals("changes", defs.get(ALPHA_TOOL).getItemsArgument());
     assertEquals("changes", new SimpleToolDefinition(defs.get(ALPHA_TOOL)).getItemsArgument());
     assertNull(defs.get(BETA_TOOL).getItemsArgument());
+    assertEquals(Map.of("message", "plain"), defs.get(ALPHA_TOOL).getTextArguments());
+    assertEquals(Map.of("message", "plain"), new SimpleToolDefinition(defs.get(ALPHA_TOOL)).getTextArguments());
+    assertNull(defs.get(BETA_TOOL).getTextArguments());
   }
 
   /**

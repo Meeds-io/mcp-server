@@ -18,9 +18,12 @@
  */
 package io.meeds.mcp.server.model;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.ToString;
 
 /**
  * A pending approval card: the call it was shown for, as the server resolved
@@ -56,6 +59,12 @@ public class UserToolApprovalRequest {
   private volatile boolean       keepOnTimeout;
 
   /**
+   * Whether the card is kept for later when its wait ends because its user
+   * opened its text to change it, and could lose it (EXO-98632).
+   */
+  private boolean                keepForEdit;
+
+  /**
    * The answer the card was raised for, or null when nothing identifies it
    * (EXO-98324).
    */
@@ -80,10 +89,82 @@ public class UserToolApprovalRequest {
   private volatile Map<String, String> publishedParameters;
 
   /**
+   * How the card ended, decided once under the card's lock, or null while it
+   * waits: from then on no answer, edit, keep or stop changes it (EXO-98632).
+   */
+  private Ending                 ending;
+
+  /** The call as the card shows it now, the edited one when it was edited. */
+  private String                 toolInput;
+
+  /**
+   * The call as the assistant made it, of a card whose text may be edited, or
+   * null when it may not.
+   */
+  private String                 proposedInput;
+
+  /**
+   * How many times the card's text was changed, going back to the first text
+   * included: it only goes up, so that an answer names the text it was given
+   * for (EXO-98632).
+   */
+  private int                    revision;
+
+  /**
+   * The latest revision each page was told after its answer to an older one, by
+   * the page's CometD client.
+   */
+  private final Map<String, Integer> toldRevisions = new HashMap<>();
+
+  /**
+   * Taken around each publication of the card, so that its pages receive its
+   * edits in order, and its end last. Never taken with the card's own lock
+   * held: the timeout checker needs that one for every card.
+   */
+  @EqualsAndHashCode.Exclude
+  @ToString.Exclude
+  private final Object           publicationLock = new Object();
+
+  /** How a card ends. */
+  public enum Ending {
+    ANSWERED,
+    STOPPED,
+    KEPT,
+    TIMED_OUT
+  }
+
+  /**
    * @param username the user the card is shown to
    */
   public UserToolApprovalRequest(String username) {
     this.username = username;
+  }
+
+  /**
+   * To be called with the card's lock held.
+   *
+   * @param wsClientId the CometD client of a page that answered an older text
+   * @return whether that page still has to be told the card's revision
+   */
+  public boolean tellRevision(String wsClientId) {
+    return !Integer.valueOf(revision).equals(toldRevisions.put(wsClientId, revision));
+  }
+
+  /**
+   * To be called with the card's lock held.
+   *
+   * @return whether the card, once its wait ends with no answer, waits for its
+   *         user instead of timing out
+   */
+  public boolean isKeptAtEnd() {
+    return keepOnTimeout || keepForEdit;
+  }
+
+  /**
+   * @return whether the card's end was decided
+   */
+  public boolean isEnded() {
+    return ending != null;
   }
 
   /**

@@ -157,6 +157,17 @@ public class SimpleToolDefinition implements ToolDefinition {
   private String          itemsArgument;
 
   /**
+   * The arguments whose text the user may change on the card before approving
+   * (EXO-98632), each with its format: {@code line}, {@code plain} or
+   * {@code html}. Null or empty when the card is approved as it is. Owned by
+   * the add-on, like the icon: always read from its file, never from the
+   * persisted copy.
+   */
+  @JsonProperty("text_arguments")
+  @JsonInclude(Include.NON_EMPTY)
+  private Map<String, String> textArguments;
+
+  /**
    * Builds a definition with no icon.
    *
    * @param name            the tool name
@@ -185,7 +196,7 @@ public class SimpleToolDefinition implements ToolDefinition {
 
   /**
    * Copies a definition, its icon, its space scope, its "always ask" mark, its
-   * items argument and its unknown keys included.
+   * items and text arguments and its unknown keys included.
    *
    * @param simpleToolDefinition the definition to copy
    */
@@ -204,6 +215,7 @@ public class SimpleToolDefinition implements ToolDefinition {
     this.approvalOutsideChat = simpleToolDefinition.approvalOutsideChat;
     this.alwaysAsk = simpleToolDefinition.alwaysAsk;
     this.itemsArgument = simpleToolDefinition.itemsArgument;
+    this.textArguments = simpleToolDefinition.textArguments == null ? null : new LinkedHashMap<>(simpleToolDefinition.textArguments);
   }
 
   @Override
