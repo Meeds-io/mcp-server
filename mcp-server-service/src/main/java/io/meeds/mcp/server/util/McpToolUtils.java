@@ -433,6 +433,9 @@ public class McpToolUtils {
   /** Event parameter: the longest validity, in days, the card may offer. */
   public static final String        AI_AGENT_TOOL_GRANT_MAX_DAYS_PARAM            = "grantMaxDays";
 
+  /** Event parameter: the tool's own title, when its definition has one. */
+  public static final String        AI_AGENT_TOOL_TITLE_PARAM                     = "toolTitle";
+
   /** Event parameter: the agent the call is made for, when known. */
   public static final String        AI_AGENT_TOOL_AGENT_NAME_ID_PARAM             = "agentNameId";
 

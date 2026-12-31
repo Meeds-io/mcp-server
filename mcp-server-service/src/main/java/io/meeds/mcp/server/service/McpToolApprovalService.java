@@ -52,6 +52,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_REVISION_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TITLE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
@@ -104,6 +105,7 @@ import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.McpToolWaitingApproval;
+import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.StoppedAnswer;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
@@ -227,6 +229,9 @@ public class McpToolApprovalService {
 
   @Autowired
   private ObjectProvider<McpToolApprovalStore> approvalStores;
+
+  @Autowired
+  private ObjectProvider<McpServerToolService> toolServices;
 
   @Autowired
   private ListableBeanFactory                  beanFactory;
@@ -1580,6 +1585,7 @@ public class McpToolApprovalService {
     putCallId(parameters);
     parameters.put(AI_AGENT_TOOL_TYPE_PARAM, UserToolRequestType.APPROVAL_REQUEST.name());
     parameters.put(AI_AGENT_TOOL_NAME_PARAM, StringUtils.defaultIfBlank(toolName, ""));
+    putToolTitle(parameters, toolName);
     parameters.put(AI_AGENT_TOOL_INPUT_PARAM, StringUtils.defaultIfBlank(redactBase64ForPublication(toolInput), ""));
     parameters.put(AI_AGENT_TOOL_USERNAME_PARAM, StringUtils.defaultIfBlank(username, ""));
     parameters.put(AI_AGENT_TOOL_GRANTABLE_PARAM, String.valueOf(approvalRequest.isGrantable()));
@@ -1606,6 +1612,22 @@ public class McpToolApprovalService {
       approvalRequest.setPublishedParameters(new HashMap<>(parameters));
       continuationService.sendMessage(username, COMETD_CHANNEL, message);
       listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
+    }
+  }
+
+  /**
+   * Adds the title of the tool's definition to a card, which then reads as the
+   * same call does once kept for later. A card without it keeps the title its
+   * page makes from the tool's name.
+   *
+   * @param parameters the card's parameters
+   * @param toolName   the tool name shown
+   */
+  private void putToolTitle(Map<String, String> parameters, String toolName) {
+    McpServerToolService toolService = StringUtils.isBlank(toolName) ? null : toolServices.getIfAvailable();
+    SimpleToolDefinition definition = toolService == null ? null : toolService.getToolDefinitionByMethodName(toolName);
+    if (definition != null && StringUtils.isNotBlank(definition.getTitle())) {
+      parameters.put(AI_AGENT_TOOL_TITLE_PARAM, definition.getTitle());
     }
   }
 
