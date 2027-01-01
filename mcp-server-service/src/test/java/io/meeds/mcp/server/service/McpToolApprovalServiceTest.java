@@ -48,6 +48,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_KEY;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +92,7 @@ import io.meeds.mcp.server.model.McpToolGrantChoice;
 import io.meeds.mcp.server.model.McpToolGrantConstraint;
 import io.meeds.mcp.server.model.McpToolGrantRequest;
 import io.meeds.mcp.server.model.McpToolWaitingApproval;
+import io.meeds.mcp.server.model.SimpleToolDefinition;
 import io.meeds.mcp.server.model.ToolRefusalException;
 import io.meeds.mcp.server.model.UserToolApprovalAnswer;
 import io.meeds.mcp.server.model.UserToolApprovalRequest;
@@ -165,6 +167,9 @@ class McpToolApprovalServiceTest {
 
   @MockitoBean
   private McpToolApprovalStore           approvalStore;
+
+  @MockitoBean
+  private McpServerToolService           toolService;
 
   @MockitoSpyBean
   private McpToolApprovalService         service;
@@ -1253,6 +1258,50 @@ class McpToolApprovalServiceTest {
     when(message.getData()).thenReturn("answer:%s".formatted(REQUEST_ID));
 
     assertThat(listener.onMessage(serverSession, channel, message)).isFalse();
+  }
+
+  /**
+   * The card carries the title of its tool's definition; without one, it says
+   * nothing of it.
+   */
+  @Test
+  @SneakyThrows
+  void cardCarriesTheTitleOfItsTool() {
+    SimpleToolDefinition titled = mock(SimpleToolDefinition.class);
+    when(titled.getTitle()).thenReturn("Delete a space");
+    SimpleToolDefinition untitled = mock(SimpleToolDefinition.class);
+    when(untitled.getTitle()).thenReturn(" ");
+    when(toolService.getToolDefinitionByMethodName("deleteSpace")).thenReturn(titled);
+    when(toolService.getToolDefinitionByMethodName("leaveSpace")).thenReturn(untitled);
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+
+    assertThat(cardOf("deleteSpace")).contains("\"toolTitle\":\"Delete a space\"");
+    assertThat(cardOf("leaveSpace")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+    assertThat(cardOf("unknownTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+
+    when(toolService.getToolDefinitionByMethodName("brokenTool")).thenThrow(new IllegalStateException("unreadable"));
+    assertThat(cardOf("brokenTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+
+    when(toolService.getToolDefinitionByMethodName("unparsedTool")).thenAnswer(call -> {
+      throw new IOException("not JSON");
+    });
+    assertThat(cardOf("unparsedTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+  }
+
+  /**
+   * @param toolName the tool a call names
+   * @return the card its user's pages receive, as JSON
+   */
+  @SneakyThrows
+  private String cardOf(String toolName) {
+    String id = "card-" + toolName;
+    Future<Boolean> future = cardCalls.submit(() -> service.requestApproval(id, "conv", null, toolName, "{}", USERNAME, grantRequest(), false, null));
+    awaitRequestRegistered(id);
+    service.receiveAnswer(id, WS_CLIENT_ID, true, false, null);
+    assertThat(future.get(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+    ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+    verify(continuationService, atLeastOnce()).sendMessage(eq(USERNAME), eq(COMETD_CHANNEL), messages.capture());
+    return messages.getAllValues().stream().filter(sent -> sent.contains(id) && sent.contains("APPROVAL_REQUEST")).findFirst().orElseThrow();
   }
 
   /**
