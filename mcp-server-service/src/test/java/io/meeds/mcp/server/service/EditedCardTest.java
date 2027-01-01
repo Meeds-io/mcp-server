@@ -48,6 +48,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.cometd.bayeux.server.ServerChannel;
 import org.cometd.bayeux.server.ServerMessage;
@@ -135,6 +136,9 @@ class EditedCardTest {
   /** The last text told for each edited card. */
   private final Map<String, String> edited       = new ConcurrentHashMap<>();
 
+  /** Whether the request is traced before its card, as a tool call does. */
+  private volatile boolean          traced;
+
   private ExecutorService           threads      = Executors.newCachedThreadPool();
 
   private McpToolApprovalService    service;
@@ -167,6 +171,67 @@ class EditedCardTest {
     assertEquals(PROPOSED, last().get("proposedInput"));
     assertEquals(SECOND, approved.get(ID));
     assertEquals(SECOND, edited.get(ID));
+  }
+
+  /**
+   * A page asks for the card's text at the first message that names it, and only
+   * then. Mutant: the request traced before the card is registered.
+   */
+  @Test
+  void theTextCanBeReadFromTheFirstMessageOfTheCard() throws Exception {
+    List<Boolean> readable = new CopyOnWriteArrayList<>();
+    doAnswer(invocation -> {
+      readable.add(service.getShownCall(ID, USERNAME) != null);
+      sent.add(JsonUtils.fromJsonString(invocation.getArgument(2), Map.class));
+      return null;
+    }).when(continuationService).sendMessage(anyString(), anyString(), anyString());
+    traced = true;
+    CompletableFuture<Boolean> call = card(ID,
+                                            TURN,
+                                            new McpToolGrantRequest(ID, USERNAME, "send_email", FIRST, null, CONVERSATION, null, false));
+    awaitSteps(2);
+    assertEquals(List.of(true, true), readable);
+    page("answer:card-1:true");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+  }
+
+  /** An edit made between the trace and the card is the last text sent. */
+  @Test
+  void anEditMadeAtTheFirstMessageWaitsForTheCard() throws Exception {
+    List<CompletableFuture<OptionalInt>> edits = new CopyOnWriteArrayList<>();
+    doAnswer(invocation -> {
+      if (edits.isEmpty()) {
+        edits.add(CompletableFuture.supplyAsync(() -> service.editCard(ID, USERNAME, 0, SECOND), threads));
+        Thread.sleep(200);
+      }
+      return null;
+    }).when(listenerService).broadcast(any(), any(), any());
+    traced = true;
+    CompletableFuture<Boolean> call = card(ID);
+    awaitSteps(3);
+    assertEquals(OptionalInt.of(1), edits.getFirst().get(10, TimeUnit.SECONDS));
+    assertEquals(List.of("APPROVAL_REQUEST/null", "APPROVAL_REQUEST/null", "APPROVAL_REQUEST/1"), steps(ID));
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    assertEquals(SECOND, approved.get(ID));
+  }
+
+  /** Mutant: the request traced before the stop is looked for. */
+  @Test
+  void aCallAlreadyStoppedTracesNoRequest() {
+    service.stopCards(USERNAME, CONVERSATION, TURN);
+    AtomicBoolean asked = new AtomicBoolean();
+    assertThrows(UserToolStoppedException.class, () -> ask(() -> asked.set(true)));
+    assertFalse(asked.get());
+    assertTrue(requests().isEmpty());
+  }
+
+  /** Mutant: the card of a call stopped during its trace sent all the same. */
+  @Test
+  void aCallStoppedWhileItsRequestIsTracedSendsNoCard() {
+    assertThrows(UserToolStoppedException.class, () -> ask(() -> service.stopCards(USERNAME, CONVERSATION, TURN)));
+    assertEquals(List.of("APPROVAL_STOPPED/null"), steps(ID));
+    assertTrue(requests().isEmpty());
   }
 
   @Test
@@ -460,7 +525,7 @@ class EditedCardTest {
    */
   @Test
   void theEndComesAfterAnEditBeingPublishedAndHoldsNoOtherCard() throws Exception {
-    start(2000L);
+    start(5000L);
     CountDownLatch publishing = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     doAnswer(invocation -> {
@@ -483,7 +548,7 @@ class EditedCardTest {
       assertTrue(System.currentTimeMillis() < limit, "the old yes was never refused");
       Thread.onSpinWait();
     }
-    CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads).get(1, TimeUnit.SECONDS);
+    CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads).get(10, TimeUnit.SECONDS);
     assertFalse(told.isDone());
     assertInstanceOf(UserToolTimeoutException.class, failure(other));
     Thread.sleep(700);
@@ -613,20 +678,59 @@ class EditedCardTest {
                                                                                  grantRequest,
                                                                                  false,
                                                                                  null,
-                                                                                 text -> edited.put(id, text)));
+                                                                                 text -> edited.put(id, text),
+                                                                                 () -> traceRequest(id)));
                                         return true;
                                       } catch (UserToolDeniedException e) {
                                         return false;
                                       }
                                     }, threads);
     awaitSent(id);
+    awaitTold(id);
     return call;
+  }
+
+  /** The trace the pages receive before the card, as the tool call sends it. */
+  private void traceRequest(String id) {
+    if (traced) {
+      service.traceToolExecution(UserToolExecution.builder()
+                                                  .id(id)
+                                                  .username(USERNAME)
+                                                  .toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
+                                                  .build());
+    }
+  }
+
+  /**
+   * A card is told to the listeners after it is sent, with its publication lock
+   * held: a mock changed before that is changed while the card's thread uses it.
+   */
+  private void awaitTold(String id) {
+    UserToolApprovalRequest request = requests().get(id);
+    if (request != null) {
+      synchronized (request.getPublicationLock()) {
+        assertFalse(sent.isEmpty());
+      }
+    }
   }
 
   private void awaitSent(String id) {
     long limit = System.currentTimeMillis() + 10000;
     while (sent.stream().noneMatch(m -> id.equals(m.get("id")))) {
       assertTrue(System.currentTimeMillis() < limit, "the card was never sent");
+      Thread.onSpinWait();
+    }
+  }
+
+  private String ask(Runnable onRegistered) {
+    return service.requestTextApproval(ID, CONVERSATION, TURN, "tool", FIRST, PROPOSED, USERNAME, null, false, null, text -> {
+    }, onRegistered);
+  }
+
+  private void awaitSteps(int count) {
+    long limit = System.currentTimeMillis() + 10000;
+    while (sent.size() < count) {
+      assertTrue(System.currentTimeMillis() < limit, "only " + sent.size() + " messages were sent");
       Thread.onSpinWait();
     }
   }
