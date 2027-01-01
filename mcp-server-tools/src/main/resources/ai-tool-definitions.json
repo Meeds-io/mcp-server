@@ -904,10 +904,10 @@
     },
     {
       "name": "get_activity_comments",
-      "space_scope": { "object_arg": "activity_id", "resolver": "activity", "allowed_args": ["offset", "limit"] },
+      "space_scope": { "object_arg": "activity_id", "resolver": "activity", "allowed_args": ["offset", "limit", "newest_first"] },
       "icon": "fa-stream",
       "title": "Get activity comments",
-      "description": "Read the discussion under an activity (Also Known As 'post'): its comments and the replies to them, as a flat paginated list in thread order. A reply carries `parent_comment_id`, the comment it answers, and follows that comment in the list; a top-level comment has no `parent_comment_id`. `offset` and `limit` (default 10) count top-level comments only: each page returns those comments together with all their replies, so lower `limit` to walk a long discussion page by page.",
+      "description": "Read the discussion under an activity (Also Known As 'post'): its comments and the replies to them, as a flat paginated list in thread order. A reply carries `parent_comment_id`, the comment it answers, and follows that comment in the list; a top-level comment has no `parent_comment_id`. `offset` and `limit` (default 10) count top-level comments only: each page returns those comments together with all their replies, so lower `limit` to walk a long discussion page by page. The oldest comments come first. For the latest comments, set `newest_first` to true: the page then holds the most recent top-level comments with all their replies, every row ordered by `created_date`, the most recent first.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -920,6 +920,10 @@
           "limit": {
             "type": "integer",
             "description": "Maximum number of top-level comments to retrieve (max 100)"
+          },
+          "newest_first": {
+            "type": "boolean",
+            "description": "True to get the most recent comments first; the oldest first when omitted or false"
           }
         },
         "required": [

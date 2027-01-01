@@ -244,4 +244,39 @@ class ToolDefinitionUpgradesTest {
     }
   }
 
+  /**
+   * The comments tool, which now takes newest_first (EXO-98780), reaches
+   * every booted instance: the three texts it shipped before are listed as
+   * replaced, the one whose limit is described, the one whose limit has no
+   * description and the one of 7.2. Mutants: any digest removed or changed.
+   */
+  @Test
+  void activityCommentsReplacesTheTextItShippedBeforeTheNewestFirstChoice() {
+    URL upgradesUrl = getClass().getClassLoader().getResource("ai-tool-definition-upgrades.json");
+    assertNotNull(upgradesUrl);
+    List<String> replaced = McpToolUtils.parseToolDefinitionUpgrades(upgradesUrl)
+                                        .stream()
+                                        .filter(upgrade -> "get_activity_comments".equals(upgrade.name()))
+                                        .flatMap(upgrade -> upgrade.replacedDefinitions().stream())
+                                        .toList();
+    String former = "Read the discussion under an activity (Also Known As 'post'): its comments and the replies to them, as a flat "
+        + "paginated list in thread order. A reply carries `parent_comment_id`, the comment it answers, and follows that comment in "
+        + "the list; a top-level comment has no `parent_comment_id`. `offset` and `limit` (default 10) count top-level comments only: "
+        + "each page returns those comments together with all their replies, so lower `limit` to walk a long discussion page by page.";
+    for (String limit : List.of("{\"type\":\"integer\",\"description\":\"Maximum number of top-level comments to retrieve (max 100)\"}",
+                                "{\"type\":\"integer\"}")) {
+      String formerSchema = "{\"type\":\"object\",\"properties\":{\"activity_id\":{\"type\":\"integer\"},"
+          + "\"offset\":{\"type\":\"integer\"},"
+          + "\"limit\":" + limit + "},"
+          + "\"required\":[\"activity_id\"]}";
+      assertTrue(replaced.contains(McpToolUtils.definitionDigest(former, formerSchema)),
+                 "the comments text whose limit is " + limit + " is not replaced");
+    }
+    assertTrue(replaced.contains(McpToolUtils.definitionDigest("Retrieve a paginated list of comments for an activity (Also Known As 'post').",
+                                                               "{\"type\":\"object\",\"properties\":{\"activity_id\":{\"type\":\"integer\"},"
+                                                                   + "\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}},"
+                                                                   + "\"required\":[\"activity_id\"]}")),
+               "the comments text of 7.2 is not replaced");
+  }
+
 }
