@@ -1138,6 +1138,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
       McpToolGrantConstraint offeredConstraint = grantable ? mcpToolGrantService.proposeConstraint(grantRequest.toolName(),
                                                                                                     toolArguments) :
                                                            null;
+      if (itemCount == 0 && !mcpServerToolService.getTextArguments(grantRequest.toolName()).isEmpty()) {
+        return approveText(id, turnId, receivedInput, grantRequest, grantable, offeredConstraint, executionBuilder);
+      }
       mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
                                                                 .build());
       String approver = getAskedUser(grantRequest);
@@ -1154,9 +1157,6 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                                grantable,
                                                                                offeredConstraint,
                                                                                itemCount));
-      }
-      if (!mcpServerToolService.getTextArguments(grantRequest.toolName()).isEmpty()) {
-        return approveText(id, turnId, receivedInput, grantRequest, grantable, offeredConstraint, executionBuilder);
       }
       boolean approved = mcpToolApprovalService.requestApproval(id,
                                                                 grantRequest.conversationId(),
@@ -1247,7 +1247,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
     /**
      * Asks a person on a card whose text may be changed first (EXO-98632). Once
      * it was, each later step of the call is traced with the new text and with
-     * the call as the assistant made it, however the card ends.
+     * the call as the assistant made it, however the card ends. The request is
+     * traced once the card is registered: a page asks for the card's text as
+     * soon as it receives that trace.
      *
      * @param id                the call identifier
      * @param turnId            the chat turn that started the call
@@ -1281,7 +1283,9 @@ public class McpToolCallbackProviderService implements ToolCallbackProvider {
                                                                           edited.set(true);
                                                                           executionBuilder.toolInput(input)
                                                                                           .proposedInput(receivedInput);
-                                                                        });
+                                                                        },
+                                                                        () -> mcpToolApprovalService.traceToolExecution(executionBuilder.toolExecutionType(UserToolRequestType.APPROVAL_REQUEST)
+                                                                                                                                        .build()));
       if (approvedInput == null) {
         throw new UserToolDeniedException(McpToolApprovalService.DENIED_RESULT);
       }

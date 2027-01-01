@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
@@ -186,7 +187,7 @@ class EditedCallTest {
 
   @Test
   void aTextNobodyChangedRunsAsBefore() {
-    when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+    when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
       .thenReturn(PROPOSED);
     toolCallback.call(PROPOSED);
     assertEquals("proposed", plugin.received);
@@ -255,7 +256,7 @@ class EditedCallTest {
            TOOL_CONTEXT_AGENT_CHAIN_PARAM, "[]",
            TOOL_CONTEXT_ORIGIN_PARAM, "PROPOSAL",
            TOOL_CONTEXT_SPACE_SCOPE_PARAM, "12").forEach(request::addHeader);
-    when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+    when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
       .thenAnswer(invocation -> {
         String edited = "{\"space_id\":12,\"message\":\"edited\"}";
         Consumer<String> onEdited = invocation.getArgument(10);
@@ -265,11 +266,22 @@ class EditedCallTest {
 
     assertThrows(SpaceScopeRefusedException.class, () -> toolCallback.call("{\"space_id\":13,\"message\":\"proposed\"}"));
     verify(mcpToolApprovalService, never())
-      .requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+      .requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
     assertNull(plugin.received);
 
     toolCallback.call("{\"space_id\":12,\"message\":\"proposed\"}");
     assertEquals("edited", plugin.received);
+  }
+
+  /**
+   * The pages receive the trace of the request: one sent before the card is
+   * registered makes them ask for a text the server doesn't know yet. Mutant:
+   * the trace sent before the wait.
+   */
+  @Test
+  void theRequestIsTracedByTheWaitOnly() {
+    assertThrows(UserToolDeniedException.class, () -> toolCallback.call(PROPOSED));
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThat(step -> step.getToolExecutionType() == UserToolRequestType.APPROVAL_REQUEST));
   }
 
   @Test
@@ -285,7 +297,7 @@ class EditedCallTest {
     toolCallback.call(PROPOSED);
     assertEquals("proposed", plugin.received);
     verify(mcpToolApprovalService, never())
-      .requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+      .requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
   }
 
   /**
@@ -293,10 +305,11 @@ class EditedCallTest {
    * @param end how the card ends, null for a yes
    */
   private void answerCard(String text, RuntimeException end) {
-    lenient().when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+    lenient().when(mcpToolApprovalService.requestTextApproval(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
              .thenAnswer(invocation -> {
                assertEquals(PROPOSED, invocation.getArgument(4));
                assertEquals(PROPOSED, invocation.getArgument(5));
+               ((Runnable) invocation.getArgument(11)).run();
                Consumer<String> onEdited = invocation.getArgument(10);
                onEdited.accept(text);
                if (end != null) {

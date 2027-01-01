@@ -365,6 +365,7 @@ public class McpToolApprovalService {
                          offeredConstraint,
                          0,
                          null,
+                         null,
                          null).isApproved();
   }
 
@@ -385,6 +386,8 @@ public class McpToolApprovalService {
    * @param offeredConstraint the argument limit the card may offer, or null
    * @param onEdited          receives the last text of an edited card, however
    *                            it ends, before anything tells its end
+   * @param onRegistered      tells that the card is asked, once its text can be
+   *                            read and before the card is sent
    * @return the call to run: the one the card showed when the user approved it
    * @throws UserToolDeniedException when the user denied the call
    * @throws UserToolKeptException when the user kept the card for later
@@ -401,7 +404,8 @@ public class McpToolApprovalService {
                                     McpToolGrantRequest grantRequest,
                                     boolean grantable,
                                     McpToolGrantConstraint offeredConstraint,
-                                    Consumer<String> onEdited) {
+                                    Consumer<String> onEdited,
+                                    Runnable onRegistered) {
     AtomicReference<String> approvedInput = new AtomicReference<>(toolInput);
     UserToolApprovalAnswer approvalAnswer = waitForAnswer(id,
                                                           conversationId,
@@ -417,7 +421,8 @@ public class McpToolApprovalService {
                                                           edited -> {
                                                             approvedInput.set(edited);
                                                             onEdited.accept(edited);
-                                                          });
+                                                          },
+                                                          onRegistered);
     if (!approvalAnswer.isApproved()) {
       throw new UserToolDeniedException(DENIED_RESULT);
     }
@@ -474,6 +479,7 @@ public class McpToolApprovalService {
                                                           offeredConstraint,
                                                           itemCount,
                                                           null,
+                                                          null,
                                                           null);
     if (!approvalAnswer.isApproved()) {
       throw new UserToolDeniedException(DENIED_RESULT);
@@ -499,6 +505,8 @@ public class McpToolApprovalService {
    *                            text may be edited, or null
    * @param onEdited          receives the last text of an edited card, null
    *                            when it can't be edited
+   * @param onRegistered      runs once the card is registered, before it is
+   *                            sent, or null
    * @return the answer, approved or denied
    */
   private UserToolApprovalAnswer waitForAnswer(String id, // NOSONAR
@@ -512,7 +520,8 @@ public class McpToolApprovalService {
                                                McpToolGrantConstraint offeredConstraint,
                                                int itemCount,
                                                String proposedInput,
-                                               Consumer<String> onEdited) {
+                                               Consumer<String> onEdited,
+                                               Runnable onRegistered) {
     UserToolApprovalRequest approvalRequest = new UserToolApprovalRequest(username);
     approvalRequest.setToolInput(toolInput);
     approvalRequest.setProposedInput(proposedInput);
@@ -530,7 +539,13 @@ public class McpToolApprovalService {
       // checked once registered: a stop is remembered before it looks for the
       // cards to end, so it is seen here or it finds this card
       checkNotStopped(username, conversationId, turnId);
-      sendApprovalRequest(id, conversationId, turnId, toolName, toolInput, username, approvalRequest);
+      // an edit made as soon as the pages know the card waits for it to be sent
+      synchronized (approvalRequest.getPublicationLock()) {
+        if (onRegistered != null) {
+          onRegistered.run();
+        }
+        sendApprovalRequest(id, conversationId, turnId, toolName, toolInput, username, approvalRequest);
+      }
       // the scheduled checker wakes every waiter periodically to test the timeout
       synchronized (approvalRequest) {
         while (!approvalAnswer.isAnswered() && !approvalRequest.isStopped()
