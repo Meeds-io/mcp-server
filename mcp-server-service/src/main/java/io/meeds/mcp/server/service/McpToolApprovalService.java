@@ -58,6 +58,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_WAITS_UNTIL_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentCallId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalId;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
 import static io.meeds.mcp.server.util.McpServerUtils.TOOL_CONTEXT_PROGRESS_TOKEN_KEY;
@@ -1601,6 +1602,7 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_CONVERSATION_ID_PARAM, StringUtils.defaultIfBlank(conversationId, ""));
     putTurnId(parameters, turnId);
     putCallId(parameters);
+    putProposalId(parameters);
     parameters.put(AI_AGENT_TOOL_TYPE_PARAM, UserToolRequestType.APPROVAL_REQUEST.name());
     parameters.put(AI_AGENT_TOOL_NAME_PARAM, StringUtils.defaultIfBlank(toolName, ""));
     putToolTitle(parameters, toolName);
@@ -1702,6 +1704,7 @@ public class McpToolApprovalService {
       putProposedInput(parameters, approvalRequest.getProposedInput());
     }
     putCallId(parameters);
+    putProposalId(parameters);
     putActingIdentity(parameters, grantRequest);
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
@@ -1747,6 +1750,7 @@ public class McpToolApprovalService {
                                                           StringUtils.defaultIfBlank(username, "")));
     putTurnId(parameters, turnId);
     putCallId(parameters);
+    putProposalId(parameters);
     if (approvalRequest.getRevision() > 0) {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
       putProposedInput(parameters, approvalRequest.getProposedInput());
@@ -1779,6 +1783,20 @@ public class McpToolApprovalService {
     String callId = getCurrentCallId();
     if (callId != null) {
       parameters.put(AI_AGENT_TOOL_CALL_ID_PARAM, callId);
+    }
+  }
+
+  /**
+   * Adds to a card's payload the approved proposal its call runs, as every
+   * step of that run carries it (EXO-98768): the chat then knows which request
+   * the card asks about, and shows it once. Only told, never read to decide.
+   *
+   * @param parameters the payload
+   */
+  private static void putProposalId(Map<String, String> parameters) {
+    Long proposalId = getCurrentProposalId();
+    if (proposalId != null) {
+      parameters.put(AI_AGENT_TOOL_PROPOSAL_ID_PARAM, String.valueOf(proposalId));
     }
   }
 

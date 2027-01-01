@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -49,6 +50,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import org.cometd.bayeux.server.ServerChannel;
 import org.cometd.bayeux.server.ServerMessage;
@@ -59,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -431,6 +434,47 @@ class EditedCardTest {
     sent.forEach(step -> assertFalse(step.containsKey("callId"), String.valueOf(step.get("type"))));
   }
 
+  /**
+   * The chat hides the line of a request its card shows, known by this number
+   * (EXO-98768): the card that asks, each of its edits and each of its ends
+   * carry it, for the pages and for the history.
+   */
+  @Test
+  void eachMessageOfACardNamesTheProposalItsCallRuns() throws Exception {
+    start(400L);
+    List<Map<String, String>> told = new CopyOnWriteArrayList<>();
+    doAnswer(invocation -> told.add(invocation.getArgument(2))).when(listenerService).broadcast(any(), any(), any());
+    callsComeFrom(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID, "42");
+    assertInstanceOf(UserToolTimeoutException.class, failure(card("late")));
+    start(300000L);
+    // in a turn of its own: a stopped turn asks nothing more
+    CompletableFuture<Boolean> stopped = card("stopped", "turn-2");
+    service.stopCards(USERNAME, CONVERSATION, "turn-2");
+    assertInstanceOf(UserToolStoppedException.class, failure(stopped));
+    CompletableFuture<Boolean> call = card(ID);
+    service.editCard(ID, USERNAME, 0, SECOND);
+    page("answer:card-1:edited:1");
+    assertTrue(call.get(10, TimeUnit.SECONDS));
+    CompletableFuture<Boolean> kept = card("card-2");
+    page("answer:card-2:keep");
+    assertInstanceOf(UserToolKeptException.class, failure(kept));
+    assertEquals(Set.of("APPROVAL_REQUEST", "APPROVAL_ANSWER", "APPROVAL_KEPT", "APPROVAL_STOPPED", "APPROVAL_TIMEOUT"),
+                 sent.stream().map(step -> String.valueOf(step.get("type"))).collect(Collectors.toSet()));
+    sent.forEach(step -> assertEquals("42", step.get("proposalId"), String.valueOf(step.get("type"))));
+    told.forEach(step -> assertEquals("42", step.get("proposalId"), step.get("type")));
+    assertEquals(sent.size(), told.size());
+  }
+
+  /** Another client, or a number that isn't one, names no proposal. */
+  @ParameterizedTest
+  @CsvSource({ "another-client,42", "internal,", "internal,x42" })
+  void aCardNamesNoProposalItCannotKnow(String client, String proposalId) throws Exception {
+    callsComeFrom("internal".equals(client) ? McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID : client, proposalId);
+    publishEachStep();
+    assertEquals(6, sent.size());
+    sent.forEach(step -> assertFalse(step.containsKey("proposalId"), String.valueOf(step.get("type"))));
+  }
+
   @Test
   void onlyItsUserEditsACardAndOnTheRevisionItShows() {
     card(ID);
@@ -621,9 +665,17 @@ class EditedCardTest {
 
   /** Runs each call on a thread that serves a request of this client. */
   private void callsComeFrom(String clientId) {
+    callsComeFrom(clientId, null);
+  }
+
+  /** The same, each call running this approved proposal, null for none. */
+  private void callsComeFrom(String clientId, String proposalId) {
     MockHttpServletRequest request = new MockHttpServletRequest();
     request.addHeader(McpToolUtils.TOOL_CONTEXT_ID_PARAM, McpToolUtils.TOOL_CONTEXT_ID);
     request.addHeader(McpToolUtils.TOOL_CONTEXT_CALL_ID_PARAM, "call-7");
+    if (proposalId != null) {
+      request.addHeader(McpToolUtils.TOOL_CONTEXT_PROPOSAL_ID_PARAM, proposalId);
+    }
     DefaultOAuth2AuthenticatedPrincipal principal =
                                                   new DefaultOAuth2AuthenticatedPrincipal(USERNAME,
                                                                                           Map.of(OAuth2TokenIntrospectionClaimNames.CLIENT_ID,
