@@ -44,6 +44,14 @@
       "replaced_definitions": [
         "0e377d3ef41b7093457e749cedcfcc07a360225771325a1c8e822bb65ec01678"
       ]
+    },
+    {
+      "name": "get_activity_comments",
+      "replaced_definitions": [
+        "6711cc497e3615952924325fc24e3fe326eb7dee88b95d9f38a7f1d0be54ba8c",
+        "42c7d2d10459a9cb13c814fba0f1c1884770133270dbe8b0460a4482db50bda1",
+        "4a60ee837909ee36ad50e111cc2b8e12848b57f3bfa20c1b359827d0da8fb73c"
+      ]
     }
   ]
 }

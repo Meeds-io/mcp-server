@@ -33,8 +33,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1087,20 +1089,31 @@ public class ActivityMcpTool implements McpToolPlugin {
    * {@code offset} and {@code limit} page the top-level comments only: each
    * page carries the replies of the comments it holds, so the number of rows
    * returned can exceed {@code limit}.
+   * <p>
+   * With {@code newestFirst}, the pages start from the most recent top-level
+   * comments, and the rows of a page are in posting order, the most recent
+   * first, a reply apart from its parent: the first rows are the page's
+   * latest comments, whatever thread they are in (EXO-98780).
    *
    * @param activityId identifier of the activity (post) whose thread is read
    * @param offset index of the first top-level comment, defaults to
    *          {@link #DEFAULT_OFFSET}
    * @param limit number of top-level comments per page, defaults to
    *          {@link #DEFAULT_LIMIT}
-   * @return the comments of the page with their replies, in thread order
+   * @param newestFirst true for the most recent comments first, null or false
+   *          for the thread order, the oldest first
+   * @return the comments of the page with their replies, in thread order, or
+   *         the most recent first
    * @throws IllegalAccessException when the current user can't view the
    *           activity
    * @throws ObjectNotFoundException when no activity has that identifier
    */
   public List<ActivityCommentModel> getActivityComments(long activityId,
                                                         Integer offset,
-                                                        Integer limit) throws IllegalAccessException, ObjectNotFoundException {
+                                                        Integer limit,
+                                                        Boolean newestFirst) throws IllegalAccessException,
+                                                                             ObjectNotFoundException {
+    boolean latestFirst = Boolean.TRUE.equals(newestFirst);
     org.exoplatform.services.security.Identity authenticatedUserIdentity = getCurrentUserAclIdentity();
     ExoSocialActivity activity = activityManager.getActivity(String.valueOf(activityId));
     if (activity == null) {
@@ -1110,8 +1123,13 @@ public class ActivityMcpTool implements McpToolPlugin {
     }
     // loadSubComments = true: the replies of the page's comments come along,
     // each one right after its parent (Social's CommentComparator)
-    ExoSocialActivity[] comments = activityManager.getCommentsWithListAccess(activity, true)
+    ExoSocialActivity[] comments = activityManager.getCommentsWithListAccess(activity, true, latestFirst)
                                                   .load(getInteger(offset, DEFAULT_OFFSET), clampLimit(limit, DEFAULT_LIMIT));
+    if (comments != null && latestFirst) {
+      // Social keeps each thread together, even the latest first: a late reply
+      // to an older comment would come after the comments posted before it
+      Arrays.sort(comments, Comparator.comparing(ExoSocialActivity::getPostedTime, Comparator.reverseOrder()));
+    }
     return comments == null ? Collections.emptyList() :
                             Stream.of(comments)
                                   .map(ExoSocialActivity::getId)

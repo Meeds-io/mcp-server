@@ -282,7 +282,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertEquals(comment.id(), updated.id());
     assertTrue(updated.content().contains("Updated"));
 
-    List<ActivityCommentModel> comments = activityMcpTool.getActivityComments(activity.id(), 0, 10);
+    List<ActivityCommentModel> comments = activityMcpTool.getActivityComments(activity.id(), 0, 10, null);
 
     assertNotNull(comments);
     assertTrue(comments.stream().anyMatch(c -> c.id() == comment.id()));
@@ -410,7 +410,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertEquals(activity.id(), stored.activityId());
     // and the thread shows the reply under its parent, not as a stray
     // top-level comment on the post
-    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10);
+    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10, null);
     assertEquals(2, thread.size(), "The reply is part of the thread the assistant reads");
     assertEquals(parent.id(), thread.get(0).id());
     assertNull(thread.get(0).parentCommentId());
@@ -431,7 +431,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertEquals(parent.id(), replyToReply.parentCommentId());
     // so the thread is the top-level comment followed by both replies, each
     // naming the top-level comment as its parent
-    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10);
+    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10, null);
     assertEquals(List.of(parent.id(), reply.id(), replyToReply.id()), thread.stream().map(ActivityCommentModel::id).toList());
     assertEquals(parent.id(), thread.get(1).parentCommentId());
     assertEquals(parent.id(), thread.get(2).parentCommentId());
@@ -447,7 +447,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     // the answer to the first question is posted after the second question
     ActivityCommentModel lateReply = activityMcpTool.createActivityComment(activity.id(), "Answer to the first", first.id());
 
-    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10);
+    List<ActivityCommentModel> thread = activityMcpTool.getActivityComments(activity.id(), 0, 10, null);
 
     // thread order, not posting order: the reply follows the comment it
     // answers, so the model reads each discussion as one block
@@ -470,16 +470,56 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     ActivityCommentModel secondReply = activityMcpTool.createActivityComment(activity.id(), "Its answer", second.id());
 
     // limit counts top-level comments: a page of one comment brings its replies
-    List<ActivityCommentModel> firstPage = activityMcpTool.getActivityComments(activity.id(), 0, 1);
+    List<ActivityCommentModel> firstPage = activityMcpTool.getActivityComments(activity.id(), 0, 1, null);
     assertEquals(List.of(first.id(), firstReplyA.id(), firstReplyB.id()),
                  firstPage.stream().map(ActivityCommentModel::id).toList());
 
     // offset counts top-level comments too: the next page is the second
     // discussion, none of the first one's replies leak into it
-    List<ActivityCommentModel> secondPage = activityMcpTool.getActivityComments(activity.id(), 1, 1);
+    List<ActivityCommentModel> secondPage = activityMcpTool.getActivityComments(activity.id(), 1, 1, null);
     assertEquals(List.of(second.id(), secondReply.id()), secondPage.stream().map(ActivityCommentModel::id).toList());
 
-    assertTrue(activityMcpTool.getActivityComments(activity.id(), 2, 1).isEmpty());
+    assertTrue(activityMcpTool.getActivityComments(activity.id(), 2, 1, null).isEmpty());
+  }
+
+  /**
+   * The latest comments of a long post are asked for, not guessed from the
+   * oldest ones (EXO-98780): the pages start from the most recent top-level
+   * comments, and a late reply to an older comment comes before a comment
+   * posted earlier. Without the choice, and with false, the order is the
+   * thread's. Mutants: the page loaded the oldest first; the rows left in
+   * thread order.
+   */
+  @Test
+  void getActivityCommentsGivesTheLatestFirstWhenAsked() throws Exception {
+    ActivityModel activity = activityMcpTool.createActivity(null, "Activity with a late reply", null);
+    ActivityCommentModel first = activityMcpTool.createActivityComment(activity.id(), "First question", null);
+    nextMillisecond();
+    ActivityCommentModel second = activityMcpTool.createActivityComment(activity.id(), "Second question", null);
+    nextMillisecond();
+    ActivityCommentModel third = activityMcpTool.createActivityComment(activity.id(), "Third question", null);
+    nextMillisecond();
+    ActivityCommentModel lateReply = activityMcpTool.createActivityComment(activity.id(), "Answer to the second", second.id());
+
+    List<ActivityCommentModel> latest = activityMcpTool.getActivityComments(activity.id(), 0, 100, true);
+    assertEquals(List.of(lateReply.id(), third.id(), second.id(), first.id()),
+                 latest.stream().map(ActivityCommentModel::id).toList());
+    assertEquals(second.id(), latest.get(0).parentCommentId());
+
+    // offset and limit count the top-level comments from the most recent one
+    assertEquals(List.of(lateReply.id(), third.id(), second.id()),
+                 activityMcpTool.getActivityComments(activity.id(), 0, 2, true).stream().map(ActivityCommentModel::id).toList());
+    assertEquals(List.of(first.id()),
+                 activityMcpTool.getActivityComments(activity.id(), 2, 2, true).stream().map(ActivityCommentModel::id).toList());
+
+    List<Long> thread = List.of(first.id(), second.id(), lateReply.id(), third.id());
+    for (Boolean newestFirst : new Boolean[] { null, false }) {
+      assertEquals(thread,
+                   activityMcpTool.getActivityComments(activity.id(), 0, 100, newestFirst)
+                                  .stream()
+                                  .map(ActivityCommentModel::id)
+                                  .toList());
+    }
   }
 
   @Test
@@ -497,8 +537,8 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertFalse(refused.getMessage().contains("'" + activity.id() + "'"),
                 "The message never names the activity the comment actually belongs to, which the caller may not see");
     // nothing was posted, neither threaded nor at top level
-    assertTrue(activityMcpTool.getActivityComments(otherActivity.id(), 0, 10).isEmpty());
-    assertEquals(1, activityMcpTool.getActivityComments(activity.id(), 0, 10).size());
+    assertTrue(activityMcpTool.getActivityComments(otherActivity.id(), 0, 10, null).isEmpty());
+    assertEquals(1, activityMcpTool.getActivityComments(activity.id(), 0, 10, null).size());
   }
 
   @Test
@@ -508,7 +548,7 @@ class ActivityMcpToolTest extends IntegrationTestBase {
     assertThrows(ObjectNotFoundException.class,
                  () -> activityMcpTool.createActivityComment(activity.id(), "A reply to nothing", 999999999L));
 
-    assertTrue(activityMcpTool.getActivityComments(activity.id(), 0, 10).isEmpty());
+    assertTrue(activityMcpTool.getActivityComments(activity.id(), 0, 10, null).isEmpty());
   }
 
   @Test
