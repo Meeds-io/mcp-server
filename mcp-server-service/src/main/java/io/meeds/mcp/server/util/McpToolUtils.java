@@ -144,6 +144,12 @@ public class McpToolUtils {
    */
   public static final String        BASE64_IMAGE_BOUND_NAME_SUFFIX                = "Base64";
 
+  /** The bound name of an argument that carries a password, whatever its case. */
+  private static final String       PASSWORD_BOUND_NAME                           = "password";
+
+  /** What is published in place of a password: that there is one, never its value nor its length. */
+  public static final String        HIDDEN_PASSWORD                               = "[password]";
+
   /** The class of the link a mention is displayed as. */
   private static final String       MENTION_LINK_CLASS                            = "user-suggester";
 
@@ -1135,7 +1141,9 @@ public class McpToolUtils {
    * bound name ends with {@value #BASE64_IMAGE_BOUND_NAME_SUFFIX} is replaced
    * by {@code [image, <size>]}, and the one whose bound name is exactly
    * {@value #BASE64_FILE_BOUND_NAME} by {@code [file, <size>]}, the size being
-   * the decoded one (KB below 1 MB, otherwise MB with one decimal). Every
+   * the decoded one (KB below 1 MB, otherwise MB with one decimal). A password
+   * ({@link #isPassword(String)}) that isn't empty is replaced by
+   * {@value #HIDDEN_PASSWORD}. Every
    * input is parsed, whatever its length, with the mapper the tool's arguments
    * are bound with (Spring AI's default mapper), so an input the tool
    * accepts is read the same way here, and argument names are read once
@@ -1171,7 +1179,7 @@ public class McpToolUtils {
     ObjectNode object = (ObjectNode) node;
     List<String> redacted = new ArrayList<>();
     for (String name : object.propertyNames()) {
-      if (base64Kind(name) != null && object.get(name).isString()) {
+      if (base64Kind(name) != null && object.get(name).isString() || isPassword(name) && !isEmpty(object.get(name))) {
         redacted.add(name);
       }
     }
@@ -1179,9 +1187,30 @@ public class McpToolUtils {
       return toolInput;
     }
     for (String name : redacted) {
-      object.put(name, "[%s, %s]".formatted(base64Kind(name), formatDecodedSize(object.get(name).stringValue())));
+      object.put(name,
+                 isPassword(name) ? HIDDEN_PASSWORD :
+                                  "[%s, %s]".formatted(base64Kind(name), formatDecodedSize(object.get(name).stringValue())));
     }
     return CHAIN_MAPPER.writeValueAsString(object);
+  }
+
+  /**
+   * Tells whether an argument carries a password, from the name the tool binds
+   * it to ({@link #toCamelCase(String)} of the argument name).
+   *
+   * @param name the argument name, as the caller sent it
+   * @return true when its value must never be shown
+   */
+  public static boolean isPassword(String name) {
+    return PASSWORD_BOUND_NAME.equalsIgnoreCase(toCamelCase(name));
+  }
+
+  /**
+   * @param value an argument's value
+   * @return true when it gives none: null or a blank text
+   */
+  private static boolean isEmpty(JsonNode value) {
+    return value.isNull() || value.isString() && StringUtils.isBlank(value.stringValue());
   }
 
   /**

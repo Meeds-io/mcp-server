@@ -88,6 +88,15 @@ class McpToolPrecheckServiceTest {
     new McpToolPrecheckService(null).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
   }
 
+  /** The mark that hides a password is never used as one, even with no precheck installed (EXO-98516). Mutant: the check gone. */
+  @Test
+  void check_theMarkOfAHiddenPassword_isRefused() {
+    McpToolPrecheckService service = new McpToolPrecheckService(null);
+    Map<String, Object> hidden = Map.of("password", "[password]");
+    assertThrows(McpToolPrecheckRefusedException.class, () -> service.check(TOOL, hidden, USERNAME, AUTHENTICATION));
+    service.check(TOOL, Map.of("password", "Hunter2222", "title", "[password]"), USERNAME, AUTHENTICATION);
+  }
+
   /**
    * A refusal reaches the model with the precheck's own message.
    */
@@ -102,6 +111,35 @@ class McpToolPrecheckServiceTest {
                                                      () -> precheckService.check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION));
 
     assertEquals("forms.plan.mismatch", e.getMessage());
+  }
+
+  /**
+   * The rights are checked as soon as one of the tool's prechecks says so, and
+   * not for a tool only another precheck supports. Mutant: allMatch.
+   */
+  @Test
+  void checksRights_onePrecheckIsEnough() {
+    McpToolCallPrecheck other = precheck(true);
+    McpToolCallPrecheck rights = precheck(true);
+    when(rights.checksRights(TOOL)).thenReturn(true);
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(other, rights));
+    assertTrue(new McpToolPrecheckService(prechecks).checksRights(TOOL));
+
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(other));
+    assertFalse(new McpToolPrecheckService(prechecks).checksRights(TOOL));
+    assertFalse(new McpToolPrecheckService(null).checksRights(TOOL));
+  }
+
+  /**
+   * A precheck that can't tell leaves the call checked. Mutant: false returned.
+   */
+  @Test
+  void checksRights_aFailureLeavesTheCallChecked() {
+    McpToolCallPrecheck broken = precheck(true);
+    when(broken.checksRights(TOOL)).thenThrow(new IllegalStateException("broken"));
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(broken));
+
+    assertTrue(new McpToolPrecheckService(prechecks).checksRights(TOOL));
   }
 
   /**

@@ -975,4 +975,16 @@ class McpToolUtilsTest {
   void userLinksToMentions_keepsTheLinkOfARole() {// NOSONAR
     assertEquals("@mary " + ROLE_LINK, McpToolUtils.userLinksToMentions(USER_LINK + " " + ROLE_LINK));
   }
+
+  /** A password is told, never shown, whatever its spelling or its type; an empty one is none (EXO-98516). Mutants: the value kept; only its exact spelling. */
+  @Test
+  void aPasswordIsNeverPublished() {
+    assertEquals("{\"document_id\":\"d\",\"password\":\"[password]\"}", redactBase64ForPublication("{\"document_id\":\"d\",\"password\":\"Hunter2222\"}"));
+    assertEquals("{\"Password\":\"[password]\"}", redactBase64ForPublication("{\"Password\":123456789}"));
+    assertEquals("{\"password_\":\"[password]\"}", redactBase64ForPublication("{\"password_\":\"Hunter2222\"}"));
+    for (String none : new String[] { "{\"password\":\" \"}", "{\"password\":null}", "{\"title\":\"password\"}" }) {
+      assertSame(none, redactBase64ForPublication(none));
+    }
+  }
+
 }

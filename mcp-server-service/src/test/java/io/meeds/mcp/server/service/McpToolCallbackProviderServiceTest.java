@@ -2696,6 +2696,26 @@ class McpToolCallbackProviderServiceTest {
   }
 
   /**
+   * The right to make a kept call was taken away between the request and its
+   * approval (EXO-98516): the call is refused, the approval isn't taken, no
+   * card is shown and nothing runs. Mutant: an approved proposal not
+   * prechecked.
+   */
+  @Test
+  void call_rightTakenAwayBeforeTheApproval_doesNotRun() {// NOSONAR
+    bindRequest(TOOL_CONTEXT_ID, CONVERSATION_ID).addHeader(TOOL_CONTEXT_PROPOSAL_ID_PARAM, "41");
+    lenient().when(mcpToolGrantService.takeApprovedCall(any(), anyBoolean())).thenReturn(true);
+    refusingPrecheck();
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> toolCallback.call(TOOL_INPUT));
+
+    assertEquals("forms.plan.mismatch", e.getMessage());
+    verify(mcpToolGrantService, never()).takeApprovedCall(any(), anyBoolean());
+    verify(mcpToolApprovalService, never()).requestApproval(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    verify(mcpToolApprovalService, never()).traceToolExecution(argThatIs(UserToolRequestType.TOOL_EXECUTION_START));
+  }
+
+  /**
    * Installs a precheck that refuses every call of the test tool with
    * {@code forms.plan.mismatch}.
    */

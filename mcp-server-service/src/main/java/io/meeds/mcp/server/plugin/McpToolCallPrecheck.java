@@ -94,6 +94,21 @@ public interface McpToolCallPrecheck {
   }
 
   /**
+   * Tells whether {@link #check(String, Map, String)} refuses a call its user
+   * has no right to make (EXO-98516). Such a check also applies to the call of
+   * an unattended run, before it is kept for a person to decide: a request
+   * nobody may approve is then never shown. It replaces no check of the tool,
+   * which still reads the rights when the call runs.
+   *
+   * @param toolName the MCP tool name
+   * @return true when this precheck checks the rights on that tool's calls;
+   *         false by default
+   */
+  default boolean checksRights(String toolName) {
+    return false;
+  }
+
+  /**
    * Describes the items of a call the user accepts one by one, for its card:
    * what each one replaces, what it writes, and whether it can still be made.
    * It is no check: whether the reader may have the call run isn't told.
