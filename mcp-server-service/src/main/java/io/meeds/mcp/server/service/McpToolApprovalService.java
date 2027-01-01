@@ -544,7 +544,10 @@ public class McpToolApprovalService {
         if (onRegistered != null) {
           onRegistered.run();
         }
-        sendApprovalRequest(id, conversationId, turnId, toolName, toolInput, username, approvalRequest);
+        // stopped meanwhile: only its end is told
+        if (!approvalRequest.isStopped()) {
+          sendApprovalRequest(id, conversationId, turnId, toolName, toolInput, username, approvalRequest);
+        }
       }
       // the scheduled checker wakes every waiter periodically to test the timeout
       synchronized (approvalRequest) {

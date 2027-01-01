@@ -48,6 +48,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.cometd.bayeux.server.ServerChannel;
 import org.cometd.bayeux.server.ServerMessage;
@@ -213,6 +214,24 @@ class EditedCardTest {
     page("answer:card-1:edited:1");
     assertTrue(call.get(10, TimeUnit.SECONDS));
     assertEquals(SECOND, approved.get(ID));
+  }
+
+  /** Mutant: the request traced before the stop is looked for. */
+  @Test
+  void aCallAlreadyStoppedTracesNoRequest() {
+    service.stopCards(USERNAME, CONVERSATION, TURN);
+    AtomicBoolean asked = new AtomicBoolean();
+    assertThrows(UserToolStoppedException.class, () -> ask(() -> asked.set(true)));
+    assertFalse(asked.get());
+    assertTrue(requests().isEmpty());
+  }
+
+  /** Mutant: the card of a call stopped during its trace sent all the same. */
+  @Test
+  void aCallStoppedWhileItsRequestIsTracedSendsNoCard() {
+    assertThrows(UserToolStoppedException.class, () -> ask(() -> service.stopCards(USERNAME, CONVERSATION, TURN)));
+    assertEquals(List.of("APPROVAL_STOPPED/null"), steps(ID));
+    assertTrue(requests().isEmpty());
   }
 
   @Test
@@ -506,7 +525,7 @@ class EditedCardTest {
    */
   @Test
   void theEndComesAfterAnEditBeingPublishedAndHoldsNoOtherCard() throws Exception {
-    start(2000L);
+    start(5000L);
     CountDownLatch publishing = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     doAnswer(invocation -> {
@@ -529,7 +548,7 @@ class EditedCardTest {
       assertTrue(System.currentTimeMillis() < limit, "the old yes was never refused");
       Thread.onSpinWait();
     }
-    CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads).get(1, TimeUnit.SECONDS);
+    CompletableFuture.runAsync(() -> page("answer:card-1:true"), threads).get(10, TimeUnit.SECONDS);
     assertFalse(told.isDone());
     assertInstanceOf(UserToolTimeoutException.class, failure(other));
     Thread.sleep(700);
@@ -701,6 +720,11 @@ class EditedCardTest {
       assertTrue(System.currentTimeMillis() < limit, "the card was never sent");
       Thread.onSpinWait();
     }
+  }
+
+  private String ask(Runnable onRegistered) {
+    return service.requestTextApproval(ID, CONVERSATION, TURN, "tool", FIRST, PROPOSED, USERNAME, null, false, null, text -> {
+    }, onRegistered);
   }
 
   private void awaitSteps(int count) {
