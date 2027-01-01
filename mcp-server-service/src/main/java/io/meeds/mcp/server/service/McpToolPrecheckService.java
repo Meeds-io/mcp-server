@@ -100,6 +100,23 @@ public class McpToolPrecheckService {
   }
 
   /**
+   * @param toolName the MCP tool name
+   * @return whether a precheck reads the rights of the user on the calls of
+   *         that tool (EXO-98516); one that can't tell counts as one that does,
+   *         so that the call is checked
+   */
+  public boolean checksRights(String toolName) {
+    return getPrechecks(toolName).stream().anyMatch(precheck -> {
+      try {
+        return precheck.checksRights(toolName);
+      } catch (RuntimeException e) {
+        log.warn("Precheck '{}' couldn't tell whether it checks the rights on tool '{}'", precheck, toolName, e);
+        return true;
+      }
+    });
+  }
+
+  /**
    * Reads the items of a call the user accepts one by one, for its card. One
    * that fails leaves the card without them: it then offers nothing to accept.
    *
