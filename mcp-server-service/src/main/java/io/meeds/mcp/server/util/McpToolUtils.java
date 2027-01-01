@@ -50,7 +50,6 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.lang3.Strings;
 import org.commonmark.node.Node;
 import org.commonmark.node.Paragraph;
@@ -1317,9 +1316,7 @@ public class McpToolUtils {
    *         internal client's or belongs to no retried answer
    */
   public static Long getCurrentRetryMessageId() {
-    HttpServletRequest request = getInternalToolCallRequest();
-    long retryMessageId = request == null ? 0 : NumberUtils.toLong(request.getHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM));
-    return retryMessageId > 0 ? retryMessageId : null;
+    return getInternalIdHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM);
   }
 
   /**
