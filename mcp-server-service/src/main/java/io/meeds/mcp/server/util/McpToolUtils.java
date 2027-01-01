@@ -50,6 +50,7 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.lang3.Strings;
 import org.commonmark.node.Node;
 import org.commonmark.node.Paragraph;
@@ -337,6 +338,12 @@ public class McpToolUtils {
    * that the page can match the card to the call it started.
    */
   public static final String        AI_AGENT_TOOL_TURN_ID_PARAM                   = "turnId";
+
+  /**
+   * The event parameter naming the answer a retried turn answers again, which
+   * the steps of that turn belong to; absent for any other call.
+   */
+  public static final String        AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM          = "retryMessageId";
 
   /** The internal client's own id of the call, on each step of a call it named. */
   public static final String        AI_AGENT_TOOL_CALL_ID_PARAM                   = "callId";
@@ -1298,6 +1305,21 @@ public class McpToolUtils {
   public static boolean isCurrentCallRetry() {
     HttpServletRequest request = getInternalToolCallRequest();
     return request != null && StringUtils.isNotBlank(request.getHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM));
+  }
+
+  /**
+   * Resolves the answer the turn of the current Tool call answers again, from
+   * the {@link #TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM} header of the internal
+   * client only. It is only echoed on the {@code ai-agent-tool-execution}
+   * event and to the channel of the requesting user, and decides no right.
+   *
+   * @return the id of the retried answer, or null when the call isn't the
+   *         internal client's or belongs to no retried answer
+   */
+  public static Long getCurrentRetryMessageId() {
+    HttpServletRequest request = getInternalToolCallRequest();
+    long retryMessageId = request == null ? 0 : NumberUtils.toLong(request.getHeader(TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM));
+    return retryMessageId > 0 ? retryMessageId : null;
   }
 
   /**

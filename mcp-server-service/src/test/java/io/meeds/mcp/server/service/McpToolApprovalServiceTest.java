@@ -25,6 +25,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_AGENT_NAME_ID_
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_BY_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_APPROVED_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_PROPOSAL_ID_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RUN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_EXECUTION_EVENT;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_ID_PARAM;
@@ -37,10 +38,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -67,7 +70,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
@@ -102,6 +108,7 @@ import io.meeds.mcp.server.model.UserToolKeptException;
 import io.meeds.mcp.server.model.UserToolRefusedException;
 import io.meeds.mcp.server.model.UserToolTimeoutException;
 import io.meeds.mcp.server.plugin.McpToolApprovalStore;
+import io.meeds.mcp.server.util.McpToolUtils;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema.ProgressNotification;
 
@@ -2006,6 +2013,68 @@ class McpToolApprovalServiceTest {
   void isExportedToTheOtherWebapps() {
     // the bridge exports @Service beans only: a @Component stays unseen by EVA
     assertTrue(McpToolApprovalService.class.isAnnotationPresent(org.springframework.stereotype.Service.class));
+  }
+
+  /**
+   * A step names the answer its turn answers again, as its own call says, and
+   * names none outside a retried turn. Mutant: the number left out.
+   */
+  @Test
+  @SneakyThrows
+  void aStepNamesTheAnswerItsTurnAnswersAgain() {
+    UserToolExecution execution = UserToolExecution.builder()
+                                                   .id(REQUEST_ID)
+                                                   .conversationId("conv")
+                                                   .username(USERNAME)
+                                                   .toolName("tool")
+                                                   .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                   .completed(true)
+                                                   .build();
+    service.traceToolExecution(execution);
+    try (MockedStatic<McpToolUtils> utils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
+      utils.when(McpToolUtils::getCurrentRetryMessageId).thenReturn(12L);
+      service.traceToolExecution(execution);
+    }
+
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, times(2)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues()).extracting(payload -> payload.get(AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM))
+                                     .containsExactly(null, "12");
+  }
+
+  /**
+   * A card, its answer and its end name the answer their turn answers again:
+   * each is stored by the call's own number. Mutants: the number left out of
+   * the request, of the answer, of the end.
+   *
+   * @param approved whether the card is answered, not left to expire
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = { true, false })
+  @SneakyThrows
+  void aCardNamesTheAnswerItsTurnAnswersAgain(boolean approved) {
+    when(continuationBayeux.isSubscribed(USERNAME, WS_CLIENT_ID)).thenReturn(true);
+    Future<?> call = cardCalls.submit(() -> {
+      // the mock is the thread's own: the card waits on the call's thread
+      try (MockedStatic<McpToolUtils> utils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
+        utils.when(McpToolUtils::getCurrentRetryMessageId).thenReturn(12L);
+        return service.requestApproval(REQUEST_ID, "conv", "tool", "{}", USERNAME);
+      }
+    });
+    awaitRequestRegistered(REQUEST_ID);
+    if (approved) {
+      service.receiveAnswer(REQUEST_ID, WS_CLIENT_ID, true);
+      call.get(WAIT_SECONDS, TimeUnit.SECONDS);
+    } else {
+      letCardsExpire();
+      assertThatThrownBy(() -> call.get(WAIT_SECONDS, TimeUnit.SECONDS)).hasCauseInstanceOf(UserToolTimeoutException.class);
+    }
+
+    ArgumentCaptor<Map<String, String>> events = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService, times(2)).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), events.capture());
+    assertThat(events.getAllValues()).extracting(payload -> payload.get("type"))
+                                     .containsExactly("APPROVAL_REQUEST", approved ? "APPROVAL_ANSWER" : "APPROVAL_TIMEOUT");
+    assertThat(events.getAllValues()).extracting(payload -> payload.get(AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM)).containsOnly("12");
   }
 
 }

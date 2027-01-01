@@ -467,4 +467,28 @@ class McpToolUtilsActingIdentityTest {
     return request;
   }
 
+  /**
+   * The answer a retried turn answers again is read from the internal client's
+   * call only, and only when it is a number. Mutants: the header read whoever
+   * calls; a zero or a word kept.
+   */
+  @Test
+  void theRetriedAnswerIsReadFromTheInternalClientsCallOnly() {
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isNull();
+
+    authenticateAsBearer(McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID,
+                         McpToolUtils.MCP_OAUTH2_CLIENT_CREDENTIALS_REGISTRATION_ID);
+    bindRequest(TOOL_CONTEXT_ID, USERNAME);
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isNull();
+    bindRequest(TOOL_CONTEXT_ID, USERNAME).addHeader(McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM, "0");
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isNull();
+    bindRequest(TOOL_CONTEXT_ID, USERNAME).addHeader(McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM, "twelve");
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isNull();
+    bindRequest(TOOL_CONTEXT_ID, USERNAME).addHeader(McpToolUtils.TOOL_CONTEXT_RETRY_MESSAGE_ID_PARAM, "12");
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isEqualTo(12L);
+
+    authenticateAsBearer(USERNAME, "external-client");
+    assertThat(McpToolUtils.getCurrentRetryMessageId()).isNull();
+  }
+
 }
