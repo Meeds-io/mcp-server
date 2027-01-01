@@ -1634,7 +1634,7 @@ public class McpToolApprovalService {
       if (definition != null && StringUtils.isNotBlank(definition.getTitle())) {
         parameters.put(AI_AGENT_TOOL_TITLE_PARAM, definition.getTitle());
       }
-    } catch (RuntimeException e) {
+    } catch (Exception e) { // NOSONAR a failed read may be a checked exception
       log.warn("The title of tool '{}' couldn't be read, its card is sent without it", toolName, e);
     }
   }

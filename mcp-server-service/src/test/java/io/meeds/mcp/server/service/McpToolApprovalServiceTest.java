@@ -48,6 +48,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.ai.mcp.McpToolUtils.TOOL_CONTEXT_MCP_EXCHANGE_KEY;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
@@ -1280,6 +1281,11 @@ class McpToolApprovalServiceTest {
 
     when(toolService.getToolDefinitionByMethodName("brokenTool")).thenThrow(new IllegalStateException("unreadable"));
     assertThat(cardOf("brokenTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
+
+    when(toolService.getToolDefinitionByMethodName("unparsedTool")).thenAnswer(call -> {
+      throw new IOException("not JSON");
+    });
+    assertThat(cardOf("unparsedTool")).contains("APPROVAL_REQUEST").doesNotContain("toolTitle");
   }
 
   /**
