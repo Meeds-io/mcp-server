@@ -2077,4 +2077,33 @@ class McpToolApprovalServiceTest {
     assertThat(events.getAllValues()).extracting(payload -> payload.get(AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM)).containsOnly("12");
   }
 
+  /**
+   * A step names its turn to the listeners, never to the pages: one that did
+   * not start the turn would take the step for an earlier turn's. Mutants: the
+   * turn left out of the event; the turn sent to the pages.
+   */
+  @Test
+  @SneakyThrows
+  void aStepNamesItsTurnToTheListenersOnly() {
+    UserToolExecution execution = UserToolExecution.builder()
+                                                   .id(REQUEST_ID)
+                                                   .conversationId("conv")
+                                                   .username(USERNAME)
+                                                   .toolName("tool")
+                                                   .toolExecutionType(UserToolRequestType.TOOL_EXECUTION_FINISHED)
+                                                   .completed(true)
+                                                   .build();
+    try (MockedStatic<McpToolUtils> utils = mockStatic(McpToolUtils.class, CALLS_REAL_METHODS)) {
+      utils.when(McpToolUtils::getCurrentTurnId).thenReturn("turn-7");
+      service.traceToolExecution(execution);
+    }
+
+    ArgumentCaptor<Map<String, String>> event = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService).broadcast(eq(AI_AGENT_TOOL_EXECUTION_EVENT), eq(USERNAME), event.capture());
+    assertThat(event.getValue()).containsEntry(AI_AGENT_TOOL_TURN_ID_PARAM, "turn-7");
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(continuationService).sendMessage(eq(USERNAME), any(), sent.capture());
+    assertThat(sent.getValue()).doesNotContain(AI_AGENT_TOOL_TURN_ID_PARAM);
+  }
+
 }

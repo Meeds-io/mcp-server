@@ -60,6 +60,7 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_WAITS_UNTIL_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentCallId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentRetryMessageId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalId;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
@@ -1380,6 +1381,9 @@ public class McpToolApprovalService {
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
                                     JsonUtils.toJsonString(parameters));
+    // for the listeners only: a page that did not start the turn would take the
+    // step for an earlier turn's
+    putTurnId(parameters, getCurrentTurnId());
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
   }
 
