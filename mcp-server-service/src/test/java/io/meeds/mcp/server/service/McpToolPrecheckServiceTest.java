@@ -88,6 +88,15 @@ class McpToolPrecheckServiceTest {
     new McpToolPrecheckService(null).check(TOOL, ARGUMENTS, USERNAME, AUTHENTICATION);
   }
 
+  /** The mark that hides a password is never used as one, even with no precheck installed (EXO-98516). Mutant: the check gone. */
+  @Test
+  void check_theMarkOfAHiddenPassword_isRefused() {
+    McpToolPrecheckService service = new McpToolPrecheckService(null);
+    Map<String, Object> hidden = Map.of("password", "[password]");
+    assertThrows(McpToolPrecheckRefusedException.class, () -> service.check(TOOL, hidden, USERNAME, AUTHENTICATION));
+    service.check(TOOL, Map.of("password", "Hunter2222", "title", "[password]"), USERNAME, AUTHENTICATION);
+  }
+
   /**
    * A refusal reaches the model with the precheck's own message.
    */

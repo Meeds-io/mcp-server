@@ -21,6 +21,7 @@ package io.meeds.mcp.server.service;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
@@ -30,6 +31,7 @@ import io.meeds.mcp.server.model.McpToolCallItem;
 import io.meeds.mcp.server.model.McpToolPrecheckRefusedException;
 import io.meeds.mcp.server.model.UserToolOutdatedException;
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
+import io.meeds.mcp.server.util.McpToolUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -57,6 +59,9 @@ public class McpToolPrecheckService {
   private static final String           BAD_ARGUMENTS =
                                                     "Not executed: '%s' needs its arguments as a JSON object. Call it again that way.";
 
+  private static final String           HIDDEN_VALUE  =
+                                                    "Not executed: '%s' was called with the mark that hides a password, not with a password. Ask the user which password to use, then call it again with it.";
+
   private final ObjectProvider<McpToolCallPrecheck> prechecks;
 
   /**
@@ -68,17 +73,27 @@ public class McpToolPrecheckService {
 
   /**
    * Runs every precheck supporting the tool on a call, in order; the first
-   * refusal ends the check.
+   * refusal ends the check. Whatever the tool, a call whose password is the
+   * mark that hides one ({@link McpToolUtils#HIDDEN_PASSWORD}), as the
+   * conversation the model reads holds it, is refused first.
    *
    * @param toolName  the MCP tool name
    * @param arguments the call arguments as the tool receives them, null when
    *                    the call input isn't a JSON object
    * @param username  the user the call runs as
    * @param authentication the caller's authentication, may be null
-   * @throws McpToolPrecheckRefusedException when a precheck refuses the call,
+   * @throws McpToolPrecheckRefusedException when the call gives no real
+   *           password, or a precheck refuses it,
    *           fails, or can't read its arguments
    */
   public void check(String toolName, Map<String, Object> arguments, String username, Authentication authentication) {
+    if (MapUtils.emptyIfNull(arguments)
+                .entrySet()
+                .stream()
+                .anyMatch(argument -> McpToolUtils.isPassword(argument.getKey())
+                                      && McpToolUtils.HIDDEN_PASSWORD.equals(argument.getValue()))) {
+      throw new McpToolPrecheckRefusedException(HIDDEN_VALUE.formatted(toolName));
+    }
     List<McpToolCallPrecheck> supporting = getPrechecks(toolName);
     if (supporting.isEmpty()) {
       return;
