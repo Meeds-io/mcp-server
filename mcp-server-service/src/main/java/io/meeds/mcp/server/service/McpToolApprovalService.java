@@ -53,11 +53,14 @@ import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_START_TIME_PAR
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RESENT_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_REVISION_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TITLE_PARAM;
+import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TURN_ID_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_TYPE_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_USERNAME_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.AI_AGENT_TOOL_WAITS_UNTIL_PARAM;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentCallId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentRetryMessageId;
+import static io.meeds.mcp.server.util.McpToolUtils.getCurrentTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.getCurrentProposalId;
 import static io.meeds.mcp.server.util.McpToolUtils.normalizeTurnId;
 import static io.meeds.mcp.server.util.McpToolUtils.redactBase64ForPublication;
@@ -1364,6 +1367,7 @@ public class McpToolApprovalService {
     }
     putProposedInput(parameters, toolExecution.getProposedInput());
     putTurnId(parameters, toolExecution.getTurnId());
+    putRetryMessageId(parameters);
     putCallId(parameters);
     if (toolExecution.getActorUserName() != null) {
       parameters.put(AI_AGENT_TOOL_ACTOR_USER_NAME_PARAM, toolExecution.getActorUserName());
@@ -1377,6 +1381,9 @@ public class McpToolApprovalService {
     continuationService.sendMessage(username,
                                     COMETD_CHANNEL,
                                     JsonUtils.toJsonString(parameters));
+    // for the listeners only: a page that did not start the turn would take the
+    // step for an earlier turn's
+    putTurnId(parameters, getCurrentTurnId());
     listenerService.broadcast(AI_AGENT_TOOL_EXECUTION_EVENT, username, parameters);
   }
 
@@ -1601,6 +1608,7 @@ public class McpToolApprovalService {
     parameters.put(AI_AGENT_TOOL_ID_PARAM, id);
     parameters.put(AI_AGENT_TOOL_CONVERSATION_ID_PARAM, StringUtils.defaultIfBlank(conversationId, ""));
     putTurnId(parameters, turnId);
+    putRetryMessageId(parameters);
     putCallId(parameters);
     putProposalId(parameters);
     parameters.put(AI_AGENT_TOOL_TYPE_PARAM, UserToolRequestType.APPROVAL_REQUEST.name());
@@ -1703,6 +1711,7 @@ public class McpToolApprovalService {
       parameters.put(AI_AGENT_TOOL_REVISION_PARAM, String.valueOf(approvalRequest.getRevision()));
       putProposedInput(parameters, approvalRequest.getProposedInput());
     }
+    putRetryMessageId(parameters);
     putCallId(parameters);
     putProposalId(parameters);
     putActingIdentity(parameters, grantRequest);
@@ -1749,6 +1758,7 @@ public class McpToolApprovalService {
                                                           AI_AGENT_TOOL_USERNAME_PARAM,
                                                           StringUtils.defaultIfBlank(username, "")));
     putTurnId(parameters, turnId);
+    putRetryMessageId(parameters);
     putCallId(parameters);
     putProposalId(parameters);
     if (approvalRequest.getRevision() > 0) {
@@ -1811,6 +1821,19 @@ public class McpToolApprovalService {
     String boundedTurnId = normalizeTurnId(turnId);
     if (boundedTurnId != null) {
       parameters.put(AI_AGENT_TOOL_TURN_ID_PARAM, boundedTurnId);
+    }
+  }
+
+  /**
+   * Adds to a step's payload the answer its turn answers again, read from the
+   * call itself: a thread of the server may still hold an earlier turn's.
+   *
+   * @param parameters the payload
+   */
+  private static void putRetryMessageId(Map<String, String> parameters) {
+    Long retryMessageId = getCurrentRetryMessageId();
+    if (retryMessageId != null) {
+      parameters.put(AI_AGENT_TOOL_RETRY_MESSAGE_ID_PARAM, String.valueOf(retryMessageId));
     }
   }
 
