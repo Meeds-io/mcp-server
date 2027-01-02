@@ -124,6 +124,23 @@ public interface McpToolCallPrecheck {
   }
 
   /**
+   * Names what a call acts on, for its card, when the client that draws it
+   * can't read it itself (EXO-98516): a name, a text, a person. It is no check:
+   * whether the reader may have the call run isn't told.
+   *
+   * @param toolName  the MCP tool name
+   * @param arguments the call arguments as the tool receives them, never null
+   * @param reader    the user who reads the card, whose right to see applies
+   * @return the facts, by a name the tool's add-on documents, as it stores
+   *         them: a text people wrote may hold HTML, which is sanitized before
+   *         it is shown; a user is given by their username; null when the tool
+   *         has none, or when the reader may not see what the call acts on
+   */
+  default Map<String, String> getFacts(String toolName, Map<String, Object> arguments, String reader) {
+    return null; // NOSONAR no facts isn't an empty set of them
+  }
+
+  /**
    * Checks, right before an approved or allowed call runs, that what it
    * replaces is still what the internal client read before making it. Called
    * only for a call that came with a state; nothing is checked by default.

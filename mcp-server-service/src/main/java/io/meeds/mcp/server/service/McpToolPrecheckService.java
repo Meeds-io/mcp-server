@@ -159,6 +159,33 @@ public class McpToolPrecheckService {
   }
 
   /**
+   * Reads the names of what a call acts on, for its card (EXO-98516). A precheck
+   * that fails tells none.
+   *
+   * @param toolName  the MCP tool name
+   * @param arguments the call arguments as the tool receives them, null when
+   *                    the call input isn't a JSON object
+   * @param reader    the user who reads the card
+   * @return the facts, null when no precheck tells them
+   */
+  public Map<String, String> getFacts(String toolName, Map<String, Object> arguments, String reader) {
+    if (arguments == null) {
+      return null; // NOSONAR no facts isn't an empty set of them
+    }
+    for (McpToolCallPrecheck precheck : getPrechecks(toolName)) {
+      try {
+        Map<String, String> facts = precheck.getFacts(toolName, arguments, reader);
+        if (facts != null) {
+          return facts;
+        }
+      } catch (RuntimeException e) {
+        log.warn("Precheck '{}' couldn't name what a call of tool '{}' acts on", precheck, toolName, e);
+      }
+    }
+    return null; // NOSONAR as above
+  }
+
+  /**
    * Checks, right before a call runs, that its target is still what its caller
    * read (EXO-98327); a call that came with no state is let through.
    *
