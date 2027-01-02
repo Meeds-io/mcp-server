@@ -166,6 +166,28 @@ class McpToolPrecheckServiceTest {
   }
 
   /**
+   * The names of what a call acts on come from the first precheck that tells
+   * them; one that fails, or arguments that can't be read, give none.
+   */
+  @Test
+  void getFacts_firstPrecheckThatTellsThem() {
+    McpToolCallPrecheck failing = precheck(true);
+    when(failing.getFacts(TOOL, ARGUMENTS, USERNAME)).thenThrow(new IllegalStateException("connection refused"));
+    McpToolCallPrecheck silent = precheck(true);
+    // what a precheck that tells none answers, and not a mock's empty map
+    when(silent.getFacts(TOOL, ARGUMENTS, USERNAME)).thenReturn(null);
+    McpToolCallPrecheck telling = precheck(true);
+    when(telling.getFacts(TOOL, ARGUMENTS, USERNAME)).thenReturn(Map.of("message", "Thank you"));
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(failing, silent, telling));
+    McpToolPrecheckService service = new McpToolPrecheckService(prechecks);
+
+    assertEquals(Map.of("message", "Thank you"), service.getFacts(TOOL, ARGUMENTS, USERNAME));
+    assertNull(service.getFacts(TOOL, null, USERNAME));
+    when(prechecks.orderedStream()).thenAnswer(invocation -> Stream.of(failing));
+    assertNull(service.getFacts(TOOL, ARGUMENTS, USERNAME));
+  }
+
+  /**
    * A precheck that fails refuses the call, without handing its failure's text
    * to the model.
    */
