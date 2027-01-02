@@ -129,7 +129,7 @@ public class ActivityMcpTool implements McpToolPlugin {
 
   private static final String     USER_ACCESS_SPACE_DENIED = "User %s can't access Space with id '%s'";
 
-  private static final String     ACTIVITY_OBJECT_TYPE     = "activity";
+  static final String             ACTIVITY_OBJECT_TYPE     = "activity";
 
   // a comment's id / metadata object id is the numeric id prefixed with "comment"
   private static final String     COMMENT_ID_PREFIX        = "comment";
@@ -1447,7 +1447,18 @@ public class ActivityMcpTool implements McpToolPlugin {
                                 String fileId,
                                 org.exoplatform.services.security.Identity userIdentity) throws IllegalAccessException,
                                                                                         ObjectNotFoundException {
-    List<String> fileIds = attachmentService.getAttachmentFileIds(objectType, objectId, userIdentity);
+    String targetFileId = attachmentToRemove(attachmentService.getAttachmentFileIds(objectType, objectId, userIdentity), fileId);
+    attachmentService.deleteAttachment(objectType, objectId, targetFileId);
+  }
+
+  /**
+   * @param fileIds the file ids of an object's attachments, or null
+   * @param fileId the one to remove, blank for the only one
+   * @return the one to remove
+   * @throws ObjectNotFoundException when the object has no attachment, or not
+   *           this one
+   */
+  static String attachmentToRemove(List<String> fileIds, String fileId) throws ObjectNotFoundException {
     if (CollectionUtils.isEmpty(fileIds)) {
       throw new ObjectNotFoundException("This object has no attachment to remove.");
     }
@@ -1460,7 +1471,7 @@ public class ActivityMcpTool implements McpToolPlugin {
     } else if (!fileIds.contains(targetFileId)) {
       throw new ObjectNotFoundException("No attachment with file_id '%s' on this object. Use the matching get_*_attachments Tool to list the file ids.".formatted(targetFileId));
     }
-    attachmentService.deleteAttachment(objectType, objectId, targetFileId);
+    return targetFileId;
   }
 
   /**

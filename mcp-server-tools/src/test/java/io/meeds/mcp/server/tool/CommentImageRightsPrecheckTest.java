@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.Test;
 
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.social.attachment.AttachmentService;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -53,6 +55,8 @@ class CommentImageRightsPrecheckTest {
 
   private final UserACL                    userAcl         = mock(UserACL.class);
 
+  private final AttachmentService          attachmentService = mock(AttachmentService.class);
+
   private final ExoSocialActivity          comment         = mock(ExoSocialActivity.class);
 
   private final Identity                   user            = new Identity(USER);
@@ -60,10 +64,11 @@ class CommentImageRightsPrecheckTest {
   private final Identity                   author          = new Identity("mary");
 
   private final CommentImageRightsPrecheck precheck        =
-                                                    new CommentImageRightsPrecheck(activityManager, identityManager, userAcl);
+                                                    new CommentImageRightsPrecheck(activityManager, identityManager, userAcl, attachmentService);
 
   @BeforeEach
-  void setUp() {
+  void setUp() throws Exception {
+    when(attachmentService.getAttachmentFileIds("activity", "comment7", user)).thenReturn(List.of("11"));
     org.exoplatform.social.core.identity.model.Identity mary =
                                                              new org.exoplatform.social.core.identity.model.Identity("organization",
                                                                                                                      "mary");
@@ -88,6 +93,27 @@ class CommentImageRightsPrecheckTest {
     when(activityManager.isActivityEditable(comment, user)).thenReturn(true);
     assertDoesNotThrow(() -> remove(Map.of("commentId", 7)));
     assertDoesNotThrow(() -> remove(Map.of()));
+  }
+
+  /**
+   * An image the tool wouldn't remove is never asked for: none, one among
+   * several not named, or another comment's.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void anImageTheToolWouldRefuseIsNeverAsked() throws Exception {
+    when(activityManager.isActivityEditable(comment, user)).thenReturn(true);
+    assertDoesNotThrow(() -> remove(Map.of("commentId", 7, "fileId", "11")));
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> remove(Map.of("commentId", 7, "fileId", "12"))).getMessage()
+                                                                                                                 .contains("'12'"));
+    when(attachmentService.getAttachmentFileIds("activity", "comment7", user)).thenReturn(List.of("11", "12"));
+    assertTrue(refusal(7).contains("several attachments"), refusal(7));
+    assertDoesNotThrow(() -> remove(Map.of("commentId", 7, "fileId", 12)));
+    when(attachmentService.getAttachmentFileIds("activity", "comment7", user)).thenReturn(List.of());
+    assertTrue(refusal(7).contains("no attachment"), refusal(7));
+    when(attachmentService.getAttachmentFileIds("activity", "comment7", user)).thenThrow(new IllegalAccessException());
+    assertEquals(McpToolRights.NOT_FOUND, refusal(7));
   }
 
   /** Who only sees it is told that its author can. */

@@ -19,12 +19,15 @@
 package io.meeds.mcp.server.tool;
 
 import java.util.Map;
+import java.util.Objects;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.social.attachment.AttachmentService;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -59,16 +62,23 @@ public class CommentImageRightsPrecheck implements McpToolCallPrecheck {
 
   private final UserACL         userAcl;
 
+  private final AttachmentService attachmentService;
+
   /**
    * @param activityManager reads the comments and the user's rights on them
    * @param identityManager reads a comment's author
    * @param userAcl reads the identity the rights are checked for
+   * @param attachmentService reads the comment's images
    */
   @Autowired
-  public CommentImageRightsPrecheck(ActivityManager activityManager, IdentityManager identityManager, UserACL userAcl) {
+  public CommentImageRightsPrecheck(ActivityManager activityManager,
+                                    IdentityManager identityManager,
+                                    UserACL userAcl,
+                                    AttachmentService attachmentService) {
     this.activityManager = activityManager;
     this.identityManager = identityManager;
     this.userAcl = userAcl;
+    this.attachmentService = attachmentService;
   }
 
   /**
@@ -94,7 +104,8 @@ public class CommentImageRightsPrecheck implements McpToolCallPrecheck {
    * @param arguments the call arguments, camel-case keys
    * @param username the user the call runs as
    * @throws IllegalArgumentException with a text written for the assistant when
-   *           the user may not edit the comment, or can't see it
+   *           the user may not edit the comment, or can't see it, or when it
+   *           has no such image
    */
   @Override
   public void check(String toolName, Map<String, Object> arguments, String username) {
@@ -114,6 +125,26 @@ public class CommentImageRightsPrecheck implements McpToolCallPrecheck {
         throw McpToolRights.notAllowed("change this comment", "Only its author");
       }
       throw new IllegalArgumentException(MSG_NOT_EDITABLE);
+    }
+    checkImage(COMMENT_ID_PREFIX + commentId, Objects.toString(arguments.get("fileId"), null), user);
+  }
+
+  /**
+   * Refuses, as {@link ActivityMcpTool} does when the call runs, an image that
+   * isn't the comment's, or none named among several.
+   *
+   * @param commentId the comment
+   * @param fileId the image, blank for the only one
+   * @param user the user the call runs as
+   * @throws IllegalArgumentException with the tool's own text
+   */
+  private void checkImage(String commentId, String fileId, Identity user) {
+    try {
+      ActivityMcpTool.attachmentToRemove(attachmentService.getAttachmentFileIds(ActivityMcpTool.ACTIVITY_OBJECT_TYPE, commentId, user), fileId);
+    } catch (ObjectNotFoundException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    } catch (IllegalAccessException e) {
+      throw McpToolRights.notFound();
     }
   }
 
